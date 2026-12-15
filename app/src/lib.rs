@@ -10,7 +10,13 @@ mod store;
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        // By default it catches clicks on new-window links in every page and sends
+        // them to a command that pages may not call, so the link does nothing.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             commands::ui_state,
             commands::ui_add_instance,
