@@ -48,7 +48,7 @@ svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColo
 [data-hidden] #hide .slash { display: none; }
 
 [data-side="left"] body { flex-direction: row; }
-[data-side="left"] header { flex: 0 0 240px; flex-direction: column; align-items: stretch; gap: 2px; padding: 0 8px 8px; box-shadow: inset -1px 0 var(--line); }
+[data-side="left"] header { flex: none; width: 240px; flex-direction: column; align-items: stretch; gap: 2px; padding: 0 8px 8px; box-shadow: inset -1px 0 var(--line); }
 [data-side="left"] #buttons { order: 0; flex: 0 0 40px; align-items: center; justify-content: flex-end; margin: 0; }
 [data-side="left"] #tabs { flex-direction: column; flex: 0 1 auto; overflow-y: auto; }
 [data-side="left"] .tab { flex: none; height: 34px; }
