@@ -225,6 +225,37 @@ impl Page {
         })
     }
 
+    /// Another program sends the key, and on Windows our window does not always
+    /// get the keyboard back in time. A key that never arrived is pressed again;
+    /// the error says which ones did arrive.
+    #[cfg(not(target_os = "macos"))]
+    fn press_until(
+        &self,
+        what: &str,
+        linux: &str,
+        windows: &str,
+        done: impl Fn() -> bool,
+    ) -> Outcome {
+        self.js("window.__seen = []; addEventListener('keydown',
+                 (e) => window.__seen.push([e.key, e.ctrlKey, e.shiftKey]), true); 0")?;
+        for _ in 0..4 {
+            self.take_keyboard()?;
+            press_keys(linux, windows)?;
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                if done() {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            if self.js("window.__seen.length")? != 0 {
+                break;
+            }
+        }
+        let seen = self.js("JSON.stringify([document.hasFocus(), window.__seen])");
+        Err(format!("timed out: {what}; focus and keys: {seen:?}"))
+    }
+
     /// The keyboard checks mean nothing unless the app is in front.
     #[cfg(target_os = "macos")]
     pub fn press(&self, keys: &'static [crate::macos::Key]) -> Outcome {
@@ -668,37 +699,17 @@ fn shortcuts(app: &AppHandle, page: &Page) -> Outcome {
                  { code: 'KeyK', key: 'K', ctrlKey: true, shiftKey: true, bubbles: true })); 0")?;
     thread::sleep(Duration::from_millis(300));
     same(shell.snapshot().view, View::Page)?;
-    page.js(
-        "window.__seen = []; addEventListener('keydown',
-             (e) => window.__seen.push([e.key, e.code, e.ctrlKey, e.altKey, e.shiftKey]), true); 0",
-    )?;
-    page.take_keyboard()?;
-    press_keys("ctrl+shift+k", "^+k")?;
-    wait("the finder", || {
-        (shell.snapshot().view == View::Finder).then_some(())
-    })
-    .map_err(|error| {
-        // Keys that reached the page and were not taken as a shortcut.
-        let seen = page.js("JSON.stringify([document.hasFocus(), window.__seen])");
-        format!("{error}; focus and keys: {seen:?}")
+    let view = || shell.snapshot().view;
+    page.press_until("the finder", "ctrl+shift+k", "^+k", || {
+        view() == View::Finder
     })?;
     let interface = Page {
         app: app.clone(),
         tab: page.tab,
         webview: app.get_webview(shell::UI).ok_or("no interface")?,
     };
-    interface.js(
-        "window.__seen = []; addEventListener('keydown',
-             (e) => window.__seen.push([e.key, e.code, e.ctrlKey, e.altKey, e.shiftKey]), true); 0",
-    )?;
-    interface.take_keyboard()?;
-    press_keys("ctrl+j", "^j")?;
-    wait("the downloads", || {
-        (shell.snapshot().view == View::Downloads).then_some(())
-    })
-    .map_err(|error| {
-        let seen = interface.js("JSON.stringify([document.hasFocus(), window.__seen])");
-        format!("{error}; focus and keys: {seen:?}")
+    interface.press_until("the downloads", "ctrl+j", "^j", || {
+        view() == View::Downloads
     })
 }
 
@@ -711,16 +722,13 @@ fn blank_link(app: &AppHandle, page: &Page) -> Outcome {
     )?;
     #[cfg(target_os = "macos")]
     page.press(&[crate::macos::Key::ENTER])?;
-    #[cfg(not(target_os = "macos"))]
-    {
-        page.take_keyboard()?;
-        press_keys("Return", "{ENTER}")?;
-    }
-    wait("the tab", || {
+    let opened = || {
         let tabs = app.state::<Shell>().snapshot().tabs;
-        tabs.iter().any(|t| t.url.path() == "/blank").then_some(())
-    })
-    .map_err(|error| {
+        tabs.iter().any(|t| t.url.path() == "/blank")
+    };
+    #[cfg(not(target_os = "macos"))]
+    page.press_until("the tab", "Return", "{ENTER}", opened)?;
+    wait("the tab", || opened().then_some(())).map_err(|error| {
         // Tells a key that never arrived from a link that did nothing.
         let seen = page.js("JSON.stringify([document.hasFocus(), window.__seen])");
         format!("{error}; focus and events: {seen:?}")
