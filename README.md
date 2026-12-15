@@ -1,0 +1,84 @@
+# odoo-client-4-all
+
+A desktop client for [Odoo](https://www.odoo.com) with tabs and several accounts
+side by side. Written in Rust, for macOS, Windows and Linux.
+
+> **Independent project.** It is not affiliated with or endorsed by Odoo S.A.
+> "Odoo" is a trademark of Odoo S.A. The name of this repository is provisional.
+
+**Status: technical prototype.** There are no releases yet. macOS is the platform
+under development; Windows and Linux are built and tested on every change, but
+nobody has used them day to day.
+
+## What it does today
+
+- Opens pages of one or more Odoo servers in tabs of a single window.
+- Keeps each account in its own browsing profile: sign in to one server as two
+  people at the same time, and nothing is shared.
+- Turns Odoo's chat notifications into system notifications.
+- Sends links that leave your Odoo to your browser.
+
+It shows Odoo with the web engine of the system (WebKit on macOS, WebView2 on
+Windows, WebKitGTK on Linux), so there is no second Chromium to download or
+update. It runs against Odoo 18, 19 and 20.
+
+## Security
+
+- Odoo pages can call three commands: show a notification, open an address and
+  print. Each one is limited, checked against the tab that calls it, and
+  available only to the address of that instance.
+- The app never reads or stores your password. Cookies stay in the profile of
+  each account, and removing the account deletes them.
+- Plain `http://` is refused, except for `localhost`. Certificate errors cannot
+  be skipped.
+- No telemetry.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Known limits
+
+- "Sign in with Google" is not supported: Google refuses sign-in from embedded
+  views. Use your Odoo user and password.
+- Passkeys on macOS need an Apple entitlement that the project does not have.
+- Odoo calls may not work on Linux, where WebKitGTK lacks WebRTC.
+- Notifications arrive only while the app is open.
+
+## Build
+
+You need [Rust](https://rustup.rs) 1.92 or later and the
+[system packages that Tauri asks for](https://v2.tauri.app/start/prerequisites/).
+
+```sh
+cargo run -p client-app
+```
+
+Shortcuts on macOS: `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
+`Ctrl+Tab` next, `Cmd+R` reload.
+
+| Folder | Contents |
+| --- | --- |
+| `crates/core` | Rules for instances, navigation and tabs. No window needed. |
+| `app` | Window, webviews and system integration. |
+| `bridge` | The script that connects an Odoo page to the app. |
+| `ui` | Tab strip and instance list: plain HTML, CSS and JavaScript. |
+| `dev` | Disposable Odoo servers for testing. |
+
+## Test
+
+```sh
+cargo test --workspace
+
+# Drives the real app against local pages.
+cargo run -p client-app --features selftest
+
+# The same against a real Odoo. Needs Docker.
+docker compose -f dev/compose.yaml up --detach --wait
+SELFTEST_ODOO=http://localhost:19069,test19 cargo run -p client-app --features selftest
+```
+
+On macOS the keyboard checks need an unlocked screen and the bundled app; they
+report `SKIP` otherwise.
+
+## License
+
+[LGPL-3.0-or-later](COPYING.LESSER), the license family of Odoo Community.

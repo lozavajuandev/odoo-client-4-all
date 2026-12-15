@@ -1,0 +1,102 @@
+//! The only commands an Odoo page can call. Treat every argument as hostile:
+//! the page may run third-party code.
+
+use client_core::{Decision, Frame, TabId, decide};
+use serde::Serialize;
+use tauri::{Emitter, Manager, Webview};
+use tauri_plugin_notification::NotificationExt;
+use url::Url;
+
+use crate::shell::{self, Request, Shell};
+
+const MAX_TITLE: usize = 120;
+const MAX_BODY: usize = 350;
+
+#[derive(Clone, Serialize)]
+pub struct Notified {
+    pub tab: TabId,
+    pub title: String,
+    pub body: String,
+}
+
+#[tauri::command]
+pub async fn bridge_notify(webview: Webview, title: String, body: String) -> Result<(), String> {
+    let (tab, instance) = sender(&webview, Request::Notify)?;
+    let title = clean(&title, MAX_TITLE);
+    let body = clean(&body, MAX_BODY);
+    let app = webview.app_handle();
+    let _ = app.emit_to(
+        shell::UI,
+        "notified",
+        Notified {
+            tab,
+            title: title.clone(),
+            body: body.clone(),
+        },
+    );
+    app.notification()
+        .builder()
+        // The instance name says who is talking; the page cannot hide it.
+        .title(format!("{title} · {}", instance.name))
+        .body(body)
+        .show()
+        .map_err(|error| error.to_string())
+}
+
+/// Replaces `window.open`: another page of the instance becomes a tab, the rest
+/// goes to the browser.
+#[tauri::command]
+pub async fn bridge_open(webview: Webview, url: Url) -> Result<(), String> {
+    let (_, instance) = sender(&webview, Request::Open)?;
+    let app = webview.app_handle();
+    match decide(&instance, &url, Frame::Main) {
+        Decision::Allow if instance.owns(&url) => shell::open_tab(app, instance.id, url)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        Decision::Allow | Decision::OpenExternally => {
+            shell::open_externally(app, &url);
+            Ok(())
+        }
+        Decision::Block => Err("blocked".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn bridge_print(webview: Webview) -> Result<(), String> {
+    sender(&webview, Request::Open)?;
+    webview.print().map_err(|error| error.to_string())
+}
+
+/// Who is calling, checked against our own records rather than the page's word.
+fn sender(webview: &Webview, request: Request) -> Result<(TabId, client_core::Instance), String> {
+    let shell = webview.state::<Shell>();
+    let (tab, instance) = shell.tab_of(webview.label()).ok_or("not a tab")?;
+    let url = webview.url().map_err(|error| error.to_string())?;
+    if !instance.owns(&url) {
+        return Err("the page is not part of the instance".into());
+    }
+    if !shell.allows(tab, request) {
+        return Err("too many requests".into());
+    }
+    Ok((tab, instance))
+}
+
+fn clean(text: &str, max: usize) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max)
+        .collect();
+    text.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean;
+
+    #[test]
+    fn cleans_text_from_the_page() {
+        assert_eq!(clean(" a\nb\u{7}c ", 10), "a b c");
+        assert_eq!(clean("ñandú", 3), "ñan");
+    }
+}

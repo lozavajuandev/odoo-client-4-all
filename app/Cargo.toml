@@ -1,0 +1,39 @@
+[package]
+name = "client-app"
+description = "Desktop shell: windows, webviews and system integration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "client_app"
+
+[features]
+# Drives the real app against local pages and reports what works. Never shipped.
+selftest = []
+
+[lints]
+workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+client-core = { path = "../crates/core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13", features = ["unstable"] }
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["sync", "time"] }
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSResponder", "NSView", "NSWindow", "NSEvent", "NSApplication"] }
+objc2-foundation = { version = "0.3", features = ["block2", "NSArray", "NSDate", "NSUUID"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKNavigationAction", "WKFrameInfo", "WKNavigationDelegate", "WKWebsiteDataStore", "WKWebsiteDataRecord", "block2"] }

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <meta name="color-scheme" content="light dark">
+  <title>odoo-client-4-all</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <header>
+    <div id="tabs" role="tablist"></div>
+    <button id="new" type="button">+</button>
+  </header>
+  <main id="home">
+    <h1 data-text="instances"></h1>
+    <ul id="instances"></ul>
+    <form id="add" novalidate>
+      <h2 data-text="add"></h2>
+      <label><span data-text="address"></span>
+        <input name="address" placeholder="company.odoo.com" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="error">
+      </label>
+      <label><span data-text="name"></span>
+        <input name="name" autocomplete="off" maxlength="60">
+      </label>
+      <p id="error" role="alert"></p>
+      <button data-text="connect"></button>
+    </form>
+  </main>
+</body>
+</html>

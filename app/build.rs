@@ -1,0 +1,18 @@
+fn main() {
+    // Declaring the commands turns them into permissions: a page can only call
+    // the ones that a capability grants to it.
+    let manifest = tauri_build::AppManifest::new().commands(&[
+        "ui_state",
+        "ui_add_instance",
+        "ui_remove_instance",
+        "ui_open_tab",
+        "ui_activate_tab",
+        "ui_close_tab",
+        "ui_show_home",
+        "bridge_notify",
+        "bridge_open",
+        "bridge_print",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
+        .expect("failed to prepare the app");
+}

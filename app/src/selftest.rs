@@ -1,0 +1,491 @@
+//! Phase 0 evidence. Opens the real app with two instances and five tabs,
+//! drives it, prints one line per check and exits with 1 if any fails.
+//!
+//! `cargo run -p client-app --features selftest`
+//!
+//! With `SELFTEST_ODOO=http://localhost:8069,database` it also checks a real,
+//! disposable Odoo that has the Contacts and Discuss apps and the users
+//! `admin` and `demo` with their default passwords. It writes to that database.
+
+mod odoo;
+mod server;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use client_core::{Instance, InstanceId, TabId, parse_address};
+use serde_json::Value;
+use tauri::{AppHandle, Listener, Manager, Webview};
+
+use crate::shell::{self, Shell};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The keyboard checks need an unlocked screen.
+const NOT_IN_FRONT: &str = "the app could not come to the front";
+
+fn must_run_everything() -> bool {
+    std::env::var_os("SELFTEST_STRICT").is_some()
+}
+
+type Outcome<T = ()> = Result<T, String>;
+
+pub fn redirect_download(destination: &mut PathBuf) {
+    if let Some(name) = destination.file_name() {
+        *destination = downloads().join(name);
+    }
+}
+
+fn downloads() -> PathBuf {
+    std::env::temp_dir().join(format!("client-selftest-{}", std::process::id()))
+}
+
+pub fn start(app: AppHandle) {
+    thread::spawn(move || {
+        let mut report = Report::default();
+        let _ = std::fs::create_dir_all(downloads());
+        let run = match std::env::var("SELFTEST_ODOO") {
+            Ok(target) => odoo::run(&app, &mut report, &target),
+            Err(_) => local_pages(&app, &mut report),
+        };
+        if let Err(error) = run {
+            report.add("the run finished", Err(error));
+        }
+        for instance in own_instances(&app) {
+            report.add("removing an instance deletes its profile", {
+                tauri::async_runtime::block_on(async {
+                    shell::remove_instance(&app, instance).await.map_err(text)?;
+                    let left = shell::profiles(&app).await.unwrap_or_default();
+                    if !left.contains(&instance) {
+                        return Ok(());
+                    }
+                    // Still in use: the next start deletes it. It must be empty.
+                    #[cfg(target_os = "macos")]
+                    return same(
+                        crate::macos::sites_with_data(&app, instance)
+                            .await
+                            .map_err(text)?,
+                        0,
+                    );
+                    #[cfg(not(target_os = "macos"))]
+                    Err("the profile is still there".into())
+                })
+            });
+        }
+        let _ = std::fs::remove_dir_all(downloads());
+        println!(
+            "{} passed, {} failed, {} skipped",
+            report.passed, report.failed, report.skipped
+        );
+        std::process::exit(i32::from(report.failed > 0));
+    });
+}
+
+const PREFIX: &str = "selftest ";
+
+fn own_instances(app: &AppHandle) -> Vec<InstanceId> {
+    let snapshot = app.state::<Shell>().snapshot();
+    let instances = snapshot.instances.iter();
+    let own = instances.filter(|instance| instance.name.starts_with(PREFIX));
+    own.map(|instance| instance.id).collect()
+}
+
+#[derive(Default)]
+pub struct Report {
+    passed: u32,
+    failed: u32,
+    skipped: u32,
+}
+
+impl Report {
+    pub fn add(&mut self, name: &str, outcome: Outcome) {
+        match outcome {
+            // Says so out loud: a check that did not run proves nothing.
+            Err(error) if error == NOT_IN_FRONT && !must_run_everything() => {
+                self.skipped += 1;
+                println!("SKIP  {name}: {error}");
+            }
+            Ok(()) => {
+                self.passed += 1;
+                println!("ok    {name}");
+            }
+            Err(error) => {
+                self.failed += 1;
+                println!("FAIL  {name}: {error}");
+            }
+        }
+    }
+}
+
+pub fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+pub fn same<T: PartialEq + std::fmt::Debug>(actual: T, expected: T) -> Outcome {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!("expected {expected:?}, got {actual:?}"))
+    }
+}
+
+pub fn wait<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> Outcome<T> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(value) = probe() {
+            return Ok(value);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("timed out: {what}"));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub struct Page {
+    app: AppHandle,
+    pub tab: TabId,
+    webview: Webview,
+}
+
+impl Page {
+    pub fn open(app: &AppHandle, instance: InstanceId, url: &str) -> Outcome<Self> {
+        let tab = shell::open_tab(app, instance, url.parse().map_err(text)?)
+            .map_err(text)?
+            .ok_or("unknown instance")?;
+        let webview = shell::active_webview(app).ok_or("the tab has no webview")?;
+        #[cfg(target_os = "macos")]
+        webview
+            .with_webview(|platform| crate::macos::draw_while_covered(&platform))
+            .map_err(text)?;
+        let page = Self {
+            app: app.clone(),
+            tab,
+            webview,
+        };
+        page.ready()?;
+        Ok(page)
+    }
+
+    pub fn ready(&self) -> Outcome {
+        wait("the page to load", || {
+            (self.js("document.readyState === 'complete' && location.protocol !== 'about:'")
+                == Ok(Value::Bool(true)))
+            .then_some(())
+        })
+    }
+
+    /// Evaluates an expression that is not a promise.
+    pub fn js(&self, expression: &str) -> Outcome<Value> {
+        let (sender, receiver) = mpsc::channel();
+        self.webview
+            .eval_with_callback(expression, move |result| {
+                let _ = sender.send(result);
+            })
+            .map_err(text)?;
+        let json = receiver.recv_timeout(PATIENCE).map_err(text)?;
+        Ok(serde_json::from_str(&json).unwrap_or(Value::Null))
+    }
+
+    /// Runs the body of an async function and returns its result.
+    pub fn run(&self, body: &str) -> Outcome<Value> {
+        self.js(&format!(
+            "window.__done = null; (async () => {{ {body} }})().then(
+                (value) => (window.__done = {{ value: value ?? null }}),
+                (error) => (window.__done = {{ error: String(error?.message ?? error) }}),
+            ); 0"
+        ))?;
+        let done = wait("the script to finish", || {
+            self.js("window.__done").ok().filter(|done| !done.is_null())
+        })?;
+        match done.get("error") {
+            Some(error) => Err(error.to_string()),
+            None => Ok(done["value"].clone()),
+        }
+    }
+
+    pub fn activate(&self) -> Outcome {
+        shell::activate_tab(&self.app, self.tab).map_err(text)
+    }
+
+    /// The keyboard checks mean nothing unless the app is in front.
+    #[cfg(target_os = "macos")]
+    pub fn press(&self, keys: &'static [crate::macos::Key]) -> Outcome {
+        wait("the app to be in front", || {
+            let (sender, receiver) = mpsc::channel();
+            let check = move || {
+                let front = crate::macos::is_in_front();
+                if !front {
+                    crate::macos::come_to_front();
+                }
+                let _ = sender.send(front);
+            };
+            self.app.run_on_main_thread(check).ok()?;
+            receiver.recv_timeout(PATIENCE).ok()?.then_some(())
+        })
+        .map_err(|_| NOT_IN_FRONT)?;
+        for key in keys {
+            self.app
+                .run_on_main_thread(move || crate::macos::press(key))
+                .map_err(text)?;
+            thread::sleep(Duration::from_millis(40));
+        }
+        Ok(())
+    }
+}
+
+/// Collects the payloads of an app event.
+#[derive(Clone, Default)]
+pub struct Events(Arc<Mutex<Vec<Value>>>);
+
+impl Events {
+    pub fn of(app: &AppHandle, name: &str) -> Self {
+        let events = Self::default();
+        let sink = events.clone();
+        app.listen_any(name, move |event| {
+            let payload = serde_json::from_str(event.payload()).unwrap_or(Value::Null);
+            sink.all().push(payload);
+        });
+        events
+    }
+
+    pub fn all(&self) -> std::sync::MutexGuard<'_, Vec<Value>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn find(&self, field: &str, text: &str) -> Option<Value> {
+        let all = self.all();
+        let matches = |value: &&Value| {
+            let value = if field.is_empty() {
+                value
+            } else {
+                &value[field]
+            };
+            value.as_str().is_some_and(|value| value.contains(text))
+        };
+        all.iter().find(matches).cloned()
+    }
+}
+
+pub fn instance(app: &AppHandle, name: &str, address: &str) -> Outcome<InstanceId> {
+    let address = parse_address(address).map_err(|error| format!("{error:?}"))?;
+    let instance = Instance::new(&format!("{PREFIX}{name}"), address);
+    let id = instance.id;
+    shell::add_instance(app, instance).map_err(text)?;
+    Ok(id)
+}
+
+pub fn downloaded(name: &str, starts_with: &[u8]) -> Outcome {
+    let path = downloads().join(name);
+    let read = |path: &Path| std::fs::read(path).ok().filter(|bytes| !bytes.is_empty());
+    let bytes = wait("the file to arrive", || read(&path))?;
+    if bytes.starts_with(starts_with) {
+        Ok(())
+    } else {
+        Err(format!("{name} has the wrong content"))
+    }
+}
+
+fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
+    let port = server::start().map_err(text)?;
+    let home = format!("http://localhost:{port}");
+    // Another origin on the same server plays the part of the outside web.
+    let outside = format!("http://127.0.0.1:{port}");
+    let external = Events::of(app, "opened-externally");
+    let notified = Events::of(app, "notified");
+
+    let first = instance(app, "one", &home)?;
+    let second = instance(app, "two", &home)?;
+    let a1 = Page::open(app, first, &format!("{home}/login?user=alice"))?;
+    let b1 = Page::open(app, second, &format!("{home}/login?user=bob"))?;
+    let a2 = Page::open(app, first, &format!("{home}/"))?;
+    let b2 = Page::open(app, second, &format!("{home}/"))?;
+    let a3 = Page::open(app, first, &format!("{home}/"))?;
+
+    let who = "return (await fetch('/whoami')).text()";
+    report.add("tabs of one instance share the session", {
+        a2.run(who).and_then(|user| same(user, "user=alice".into()))
+    });
+    report.add("instances on the same address keep separate sessions", {
+        let one = a1.run(who).and_then(|user| same(user, "user=alice".into()));
+        let two = b2.run(who).and_then(|user| same(user, "user=bob".into()));
+        one.and(two)
+    });
+    report.add("instances keep separate local storage", {
+        a1.js("localStorage.setItem('k', 'alice'); 0")?;
+        // Another process holds the other tab, so the value takes a moment.
+        wait("the value in the other tab", || {
+            (a2.js("localStorage.getItem('k')") == Ok("alice".into())).then_some(())
+        })
+        .and_then(|()| b1.js("localStorage.getItem('k')"))
+        .and_then(|value| same(value, Value::Null))
+    });
+
+    report.add("a page cannot call the commands of the interface", {
+        a3.run(
+            "const calls = [
+                ['ui_state', {}],
+                ['ui_add_instance', { name: 'x', address: 'x.test' }],
+                ['plugin:event|listen', { event: 'state', target: { kind: 'Any' }, handler: 1 }],
+                ['plugin:opener|open_url', { url: 'https://x.test' }],
+                ['plugin:notification|notify', { options: { title: 'x' } }],
+             ];
+             const allowed = [];
+             for (const [command, args] of calls) {
+                 await __TAURI_INTERNALS__.invoke(command, args).then(() => allowed.push(command), () => {});
+             }
+             return allowed.join()",
+        )
+        .and_then(|allowed| same(allowed, "".into()))
+    });
+
+    report.add("a page notification becomes a system one", {
+        a3.run(
+            "const { state } = await navigator.permissions.query({ name: 'notifications' });
+             new Notification('New message', { body: 'from alice' });
+             return [Notification.permission, state].join()",
+        )
+        .and_then(|permission| same(permission, "granted,granted".into()))
+        .and_then(|()| wait("the notification", || notified.find("body", "from alice")))
+        .map(|_| ())
+    });
+    report.add("a page cannot flood notifications", {
+        a2.js("for (let i = 0; i < 50; i++) new Notification('x', { body: 'flood' }); 0")?;
+        thread::sleep(Duration::from_millis(700));
+        let shown = notified
+            .all()
+            .iter()
+            .filter(|n| n["body"] == "flood")
+            .count();
+        if shown > 0 && shown <= 6 {
+            Ok(())
+        } else {
+            Err(format!("{shown} were shown"))
+        }
+    });
+
+    report.add("window.open makes a tab and returns a window", {
+        let before = app.state::<Shell>().snapshot().tabs.len();
+        a3.js("{ const w = window.open('/popup', '_blank'); Boolean(w && !w.closed) }")
+            .and_then(|opened| same(opened, true.into()))
+            .and_then(|()| {
+                wait("the tab", || {
+                    let tabs = app.state::<Shell>().snapshot().tabs;
+                    (tabs.len() == before + 1 && tabs.iter().any(|t| t.url.path() == "/popup"))
+                        .then_some(())
+                })
+            })
+    });
+    a3.activate()?;
+    report.add("a blank-target link makes a tab", blank_link(app, &a3));
+
+    a3.activate()?;
+    report.add("an embedded frame from another site loads in place", {
+        let frame = format!(
+            "const frame = document.createElement('iframe');
+             const loaded = new Promise((resolve) => addEventListener('message', (e) => resolve(e.data)));
+             frame.src = '{outside}/embedded';
+             document.body.append(frame);
+             return Promise.race([loaded, new Promise((r) => setTimeout(r, 5000, 'no answer'))])"
+        );
+        a3.run(&frame)
+            .and_then(|answer| same(answer, "embedded ran without bridge".into()))
+            .and_then(|()| match external.find("", "embedded") {
+                Some(_) => Err("it also opened the browser".into()),
+                None => Ok(()),
+            })
+    });
+    report.add(
+        "leaving the instance opens the browser and keeps the page",
+        {
+            a3.js(&format!("location.href = '{outside}/outside'; 0"))?;
+            wait("the browser", || external.find("", "/outside"))
+                .and_then(|_| {
+                    thread::sleep(Duration::from_millis(500));
+                    a3.ready()
+                })
+                .and_then(|()| a3.js("location.origin"))
+                .and_then(|origin| same(origin, home.clone().into()))
+        },
+    );
+
+    report.add("a PDF attachment is saved", {
+        a3.js("document.getElementById('pdf').click(); 0")?;
+        downloaded("report.pdf", b"%PDF-")
+    });
+    report.add("a file built by the page is saved, as Odoo does", {
+        a3.js("{ const link = document.createElement('a');
+               link.href = URL.createObjectURL(new Blob(['a,b'], { type: 'text/csv' }));
+               link.download = 'export.csv'; document.body.append(link); link.click(); 0 }")?;
+        downloaded("export.csv", b"a,b")
+    });
+
+    #[cfg(target_os = "macos")]
+    report.add("arrow keys only move the cursor", typing(&a3));
+    #[cfg(target_os = "macos")]
+    report.add("Cmd+K reaches the page, where Odoo uses it", command_k(&a3));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn typing(page: &Page) -> Outcome {
+    use crate::macos::Key;
+    for field in ["input", "textarea", "editable"] {
+        page.js(&format!("document.getElementById('{field}').focus(); 0"))?;
+        // The edges matter: there the field does not use the arrow itself.
+        page.press(&[
+            Key::LEFT,
+            Key::A,
+            Key::RIGHT,
+            Key::RIGHT,
+            Key::DOWN,
+            Key::B,
+            Key::LEFT,
+            Key::LEFT,
+            Key::LEFT,
+            Key::UP,
+            Key::A,
+            Key::RIGHT,
+            Key::RIGHT,
+            Key::RIGHT,
+            Key::RIGHT,
+        ])?;
+        thread::sleep(Duration::from_millis(200));
+        let value = page.js(&format!(
+            "{{ const f = document.getElementById('{field}'); f.value ?? f.textContent }}"
+        ))?;
+        same(value, "aab".into()).map_err(|error| format!("{field}: {error}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn command_k(page: &Page) -> Outcome {
+    page.js(
+        "window.__k = 0; addEventListener('keydown', (e) => { if (e.metaKey && e.key === 'k') window.__k++; }); 0",
+    )?;
+    page.press(&[crate::macos::Key::COMMAND_K])?;
+    thread::sleep(Duration::from_millis(200));
+    same(page.js("window.__k")?, 1.into())
+}
+
+fn blank_link(app: &AppHandle, page: &Page) -> Outcome {
+    // WebKit ignores the click unless a person made it, hence the key.
+    #[cfg(target_os = "macos")]
+    {
+        page.js("document.getElementById('blank').focus(); 0")?;
+        page.press(&[crate::macos::Key::ENTER])?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    page.js("document.getElementById('blank').click(); 0")?;
+    wait("the tab", || {
+        let tabs = app.state::<Shell>().snapshot().tabs;
+        tabs.iter().any(|t| t.url.path() == "/blank").then_some(())
+    })
+}

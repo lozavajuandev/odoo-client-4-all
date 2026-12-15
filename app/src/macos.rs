@@ -1,0 +1,339 @@
+//! Two corrections to how Tauri's child webviews behave on macOS, plus the menu.
+//!
+//! Both replace one Objective-C method and call the original. Remove each one
+//! when upstream fixes the problem; `selftest` shows whether it is still needed.
+#![allow(unsafe_code)]
+
+use std::{cell::Cell, ffi::CStr, mem, sync::OnceLock};
+
+use block2::RcBlock;
+use client_core::{Frame, InstanceId};
+use objc2::{
+    MainThreadMarker,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, Imp, Sel},
+    sel,
+};
+use objc2_app_kit::{NSEvent, NSView, NSWindow};
+use objc2_foundation::{NSDate, NSUUID};
+use objc2_web_kit::{WKNavigationAction, WKWebView, WKWebsiteDataStore};
+use tauri::{
+    AppHandle, Runtime,
+    menu::{AboutMetadata, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
+    webview::PlatformWebview,
+};
+use tokio::sync::oneshot;
+
+use crate::shell;
+
+type KeyDown = unsafe extern "C-unwind" fn(&NSView, Sel, &NSEvent);
+type DecidePolicy =
+    unsafe extern "C-unwind" fn(&AnyObject, Sel, &WKWebView, &WKNavigationAction, *mut AnyObject);
+
+static KEY_DOWN: OnceLock<KeyDown> = OnceLock::new();
+static DECIDE_POLICY: OnceLock<DecidePolicy> = OnceLock::new();
+
+thread_local! {
+    static FRAME: Cell<Option<Frame>> = const { Cell::new(None) };
+}
+
+/// The frame of the navigation being decided. WebKit asks about every frame and
+/// wry does not pass on which one it is.
+pub fn navigating_frame() -> Option<Frame> {
+    FRAME.get()
+}
+
+/// Call once, on the main thread, with any webview of the window.
+pub fn install(webview: &PlatformWebview) {
+    // Lets the self-test show that the corrections are still needed.
+    #[cfg(feature = "selftest")]
+    if std::env::var_os("SELFTEST_WITHOUT_CORRECTIONS").is_some() {
+        return;
+    }
+    // SAFETY: both pointers are valid during `with_webview`, which runs on the
+    // main thread. The replacements have the signatures AppKit and WebKit
+    // declare for these methods.
+    unsafe {
+        let window = &*webview.ns_window().cast::<NSWindow>();
+        if let Some(view) = window.contentView() {
+            let class = AnyObject::class(&view);
+            let new = mem::transmute::<KeyDown, Imp>(key_down);
+            if let Some(old) = replace(class, c"TaoView", sel!(keyDown:), new) {
+                let _ = KEY_DOWN.set(mem::transmute::<Imp, KeyDown>(old));
+            }
+        }
+        let view = &*webview.inner().cast::<WKWebView>();
+        if let Some(delegate) = view.navigationDelegate() {
+            let delegate: &AnyObject = (*delegate).as_ref();
+            let method = sel!(webView:decidePolicyForNavigationAction:decisionHandler:);
+            let new = mem::transmute::<DecidePolicy, Imp>(decide_policy);
+            if let Some(old) = replace(delegate.class(), c"WryNavigationDelegate", method, new) {
+                let _ = DECIDE_POLICY.set(mem::transmute::<Imp, DecidePolicy>(old));
+            }
+        }
+    }
+}
+
+/// Returns the original implementation, or `None` if the class is not the one
+/// we expect, in which case nothing changes.
+unsafe fn replace(class: &AnyClass, name: &CStr, method: Sel, new: Imp) -> Option<Imp> {
+    let matches = class
+        .name()
+        .to_bytes()
+        .windows(name.count_bytes())
+        .any(|w| w == name.to_bytes());
+    let method = class.instance_method(method).filter(|_| matches);
+    debug_assert!(method.is_some(), "{:?} changed upstream", class.name());
+    method.map(|method| unsafe { method.set_implementation(new) })
+}
+
+/// A key the page did not use climbs to the window's view, which types it again
+/// and leaves invisible characters in the field. Drop it there.
+/// <https://github.com/tauri-apps/tauri/issues/10194>
+unsafe extern "C-unwind" fn key_down(this: &NSView, method: Sel, event: &NSEvent) {
+    let focused = this.window().and_then(|window| window.firstResponder());
+    let is_focused = focused.is_some_and(|f| std::ptr::eq::<NSView>((&raw const *f).cast(), this));
+    if is_focused && let Some(original) = KEY_DOWN.get() {
+        unsafe { original(this, method, event) };
+    }
+}
+
+unsafe extern "C-unwind" fn decide_policy(
+    this: &AnyObject,
+    method: Sel,
+    webview: &WKWebView,
+    action: &WKNavigationAction,
+    reply: *mut AnyObject,
+) {
+    // No target frame means a new window, which has its own handler.
+    let frame = unsafe { action.targetFrame() }.map(|frame| {
+        if unsafe { frame.isMainFrame() } {
+            Frame::Main
+        } else {
+            Frame::Embedded
+        }
+    });
+    FRAME.set(Some(frame.unwrap_or(Frame::Main)));
+    if let Some(original) = DECIDE_POLICY.get() {
+        unsafe { original(this, method, webview, action, reply) };
+    }
+    FRAME.set(None);
+}
+
+/// Deletes every cookie, file and worker of a profile and waits until it is done.
+pub async fn empty_profile(app: &AppHandle, id: InstanceId) -> tauri::Result<()> {
+    let (sender, receiver) = oneshot::channel();
+    app.run_on_main_thread(move || {
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        let sender = Cell::new(Some(sender));
+        let done = RcBlock::new(move || {
+            if let Some(sender) = sender.take() {
+                let _ = sender.send(());
+            }
+        });
+        // SAFETY: called on the main thread, and the store copies the block.
+        unsafe {
+            let store = profile(id, main);
+            let everything = WKWebsiteDataStore::allWebsiteDataTypes(main);
+            let start = NSDate::dateWithTimeIntervalSince1970(0.0);
+            store.removeDataOfTypes_modifiedSince_completionHandler(&everything, &start, &done);
+        }
+    })?;
+    let _ = receiver.await;
+    Ok(())
+}
+
+unsafe fn profile(id: InstanceId, main: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    let id = NSUUID::from_bytes(id.as_bytes());
+    unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&id, main) }
+}
+
+/// How many sites still have data in a profile.
+#[cfg(feature = "selftest")]
+pub async fn sites_with_data(app: &AppHandle, id: InstanceId) -> tauri::Result<usize> {
+    let (sender, receiver) = oneshot::channel();
+    app.run_on_main_thread(move || {
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        let sender = Cell::new(Some(sender));
+        let done = RcBlock::new(
+            move |records: std::ptr::NonNull<
+                objc2_foundation::NSArray<objc2_web_kit::WKWebsiteDataRecord>,
+            >| {
+                if let Some(sender) = sender.take() {
+                    // SAFETY: WebKit passes a valid array for the call.
+                    let _ = sender.send(unsafe { records.as_ref() }.count());
+                }
+            },
+        );
+        // SAFETY: as above.
+        unsafe {
+            let everything = WKWebsiteDataStore::allWebsiteDataTypes(main);
+            profile(id, main).fetchDataRecordsOfTypes_completionHandler(&everything, &done);
+        }
+    })?;
+    Ok(receiver.await.unwrap_or(usize::MAX))
+}
+
+pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let item = |id: &str, text: &str, keys: &str| {
+        MenuItemBuilder::with_id(id, text)
+            .accelerator(keys)
+            .build(app)
+    };
+    let about = AboutMetadata {
+        comments: Some("Not affiliated with Odoo S.A.".into()),
+        ..AboutMetadata::default()
+    };
+    let program = SubmenuBuilder::new(app, "odoo-client-4-all")
+        .about(Some(about))
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+    let file = SubmenuBuilder::new(app, "File")
+        .item(&item("new-tab", "New Tab", "Cmd+T")?)
+        .item(&item("reopen-tab", "Reopen Closed Tab", "Cmd+Shift+T")?)
+        .separator()
+        .item(&item("close-tab", "Close Tab", "Cmd+W")?)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let view = SubmenuBuilder::new(app, "View")
+        .item(&item("reload", "Reload Page", "Cmd+R")?)
+        .separator()
+        .fullscreen()
+        .build()?;
+    let window = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .separator()
+        .item(&item("next-tab", "Next Tab", "Ctrl+Tab")?)
+        .item(&item("previous-tab", "Previous Tab", "Ctrl+Shift+Tab")?)
+        .build()?;
+    MenuBuilder::new(app)
+        .items(&[&program, &file, &edit, &view, &window])
+        .build()
+}
+
+pub fn on_menu(app: &AppHandle, id: &str) {
+    use tauri::Manager;
+    let shell = app.state::<shell::Shell>();
+    let _ = match id {
+        "new-tab" => shell::show_home(app, true),
+        "reopen-tab" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || shell::reopen_tab(&app));
+            Ok(())
+        }
+        "close-tab" => match shell.active_tab() {
+            Some(tab) => shell::close_tab(app, tab),
+            None => Ok(()),
+        },
+        "reload" => shell::active_webview(app).map_or(Ok(()), |webview| webview.reload()),
+        "next-tab" | "previous-tab" => {
+            let offset = if id == "next-tab" { 1 } else { -1 };
+            match shell.neighbour_tab(offset) {
+                Some(tab) => shell::activate_tab(app, tab),
+                None => Ok(()),
+            }
+        }
+        _ => Ok(()),
+    };
+}
+
+/// Draws the page even when the screen is locked or another window covers it.
+/// Hidden tabs stay hidden. The setting is private to WebKit, so only the
+/// self-test uses it.
+#[cfg(feature = "selftest")]
+pub fn draw_while_covered(webview: &PlatformWebview) {
+    let setting = sel!(_setWindowOcclusionDetectionEnabled:);
+    // SAFETY: the view is valid during `with_webview` and answers the selector,
+    // which takes one BOOL.
+    unsafe {
+        let view = &*webview.inner().cast::<AnyObject>();
+        if view.class().responds_to(setting) {
+            let _: () = objc2::msg_send![view, _setWindowOcclusionDetectionEnabled: false];
+            // WebKit only looks again when the view's visibility changes.
+            let view = &*webview.inner().cast::<NSView>();
+            view.setHidden(true);
+            view.setHidden(false);
+        }
+    }
+}
+
+/// A key as the keyboard sends it: code, characters and modifiers.
+#[cfg(feature = "selftest")]
+pub struct Key(u16, &'static str, usize);
+
+#[cfg(feature = "selftest")]
+impl Key {
+    const ARROW: usize = (1 << 21) | (1 << 23);
+    pub const A: Self = Self(0, "a", 0);
+    pub const B: Self = Self(11, "b", 0);
+    pub const LEFT: Self = Self(123, "\u{f702}", Self::ARROW);
+    pub const RIGHT: Self = Self(124, "\u{f703}", Self::ARROW);
+    pub const DOWN: Self = Self(125, "\u{f701}", Self::ARROW);
+    pub const UP: Self = Self(126, "\u{f700}", Self::ARROW);
+    pub const ENTER: Self = Self(36, "\r", 0);
+    pub const COMMAND_K: Self = Self(40, "k", 1 << 20);
+}
+
+/// Brings the app to the front. macOS only gives a text input context to the
+/// active app, and without one the stray characters never show up.
+#[cfg(feature = "selftest")]
+#[allow(deprecated)] // `activate` waits for the other app to yield.
+pub fn come_to_front() {
+    if let Some(main) = MainThreadMarker::new() {
+        let app = objc2_app_kit::NSApplication::sharedApplication(main);
+        app.activateIgnoringOtherApps(true);
+        if let Some(window) = app.windows().firstObject() {
+            window.makeKeyAndOrderFront(None);
+        }
+    }
+}
+
+#[cfg(feature = "selftest")]
+pub fn is_in_front() -> bool {
+    MainThreadMarker::new().is_some_and(|main| {
+        let app = objc2_app_kit::NSApplication::sharedApplication(main);
+        app.isActive() && app.keyWindow().is_some()
+    })
+}
+
+/// Sends a key through the app's own event path, which needs no permission from
+/// the system. Main thread only.
+#[cfg(feature = "selftest")]
+pub fn press(key: &Key) {
+    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::{NSPoint, NSString};
+
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main);
+    let Some(window) = app.windows().firstObject() else {
+        return;
+    };
+    let text = NSString::from_str(key.1);
+    for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind, NSPoint::new(0.0, 0.0), NSEventModifierFlags(key.2), 0.0, window.windowNumber(), None, &text, &text, false, key.0,
+        );
+        if let Some(event) = event {
+            app.sendEvent(&event);
+        }
+    }
+}

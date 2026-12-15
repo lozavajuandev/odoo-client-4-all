@@ -1,0 +1,13 @@
+//! Rules that do not depend on any window system: which addresses count as an
+//! instance, where a page may navigate, how tabs behave and how often a page
+//! may call the app. Everything here is tested without opening a window.
+
+pub mod instance;
+pub mod limit;
+pub mod navigation;
+pub mod tabs;
+
+pub use instance::{AddressError, Instance, InstanceId, parse_address};
+pub use limit::RateLimiter;
+pub use navigation::{Decision, Frame, decide, is_openable_externally};
+pub use tabs::{Tab, TabId, Tabs};

@@ -1,0 +1,17 @@
+{
+  "identifier": "ui",
+  "description": "What our own interface may do. Odoo pages get a separate, much smaller capability at run time; see src/shell.rs.",
+  "webviews": [
+    "ui"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "allow-ui-state",
+    "allow-ui-add-instance",
+    "allow-ui-remove-instance",
+    "allow-ui-open-tab",
+    "allow-ui-activate-tab",
+    "allow-ui-close-tab",
+    "allow-ui-show-home"
+  ]
+}

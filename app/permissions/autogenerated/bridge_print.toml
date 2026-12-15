@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bridge-print"
+description = "Enables the bridge_print command without any pre-configured scope."
+commands.allow = ["bridge_print"]
+
+[[permission]]
+identifier = "deny-bridge-print"
+description = "Denies the bridge_print command without any pre-configured scope."
+commands.deny = ["bridge_print"]

@@ -1,0 +1,143 @@
+//! Checks against a disposable Odoo. See `dev/compose.yaml`.
+
+use std::{thread, time::Duration};
+
+use client_core::InstanceId;
+use tauri::{AppHandle, Manager};
+
+use super::{Events, Outcome, Page, Report, downloaded, instance, same, wait};
+use crate::shell::Shell;
+
+const SERVICES: &str = "const services = odoo.__WOWL_DEBUG__.root.env.services;";
+
+fn sign_in(app: &AppHandle, home: &str, database: &str, user: &str) -> Outcome<(InstanceId, Page)> {
+    let id = instance(app, user, home)?;
+    let page = Page::open(app, id, &format!("{home}/web/login"))?;
+    page.run(&format!(
+        "const answer = await fetch('/web/session/authenticate', {{
+            method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{ jsonrpc: '2.0', params: {{ db: '{database}', login: '{user}', password: '{user}' }} }}),
+         }});
+         const {{ error }} = await answer.json();
+         if (error) throw new Error(error.data.message);"
+    ))?;
+    page.js("location.href = '/odoo'; 0")?;
+    started(&page)?;
+    Ok((id, page))
+}
+
+fn started(page: &Page) -> Outcome {
+    wait("Odoo to start", || {
+        let ready = "Boolean(document.querySelector('.o_main_navbar') && odoo.__WOWL_DEBUG__?.root?.env?.services?.action)";
+        (page.js(ready) == Ok(true.into())).then_some(())
+    })
+}
+
+pub fn run(app: &AppHandle, report: &mut Report, target: &str) -> Outcome {
+    let (home, database) = target.split_once(',').ok_or("use address,database")?;
+    let notified = Events::of(app, "notified");
+
+    let (admin_id, admin) = sign_in(app, home, database, "admin")?;
+    let (_, demo) = sign_in(app, home, database, "demo")?;
+    let version = admin.js("odoo.info?.server_version ?? ''")?;
+    println!("      Odoo {version} on {home}");
+
+    report.add("two people are signed in to one server at once", {
+        let who = |page: &Page| {
+            page.run(
+                "const answer = await fetch('/web/session/get_session_info', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+                 });
+                 return (await answer.json()).result.username",
+            )
+        };
+        who(&admin)
+            .and_then(|user| same(user, "admin".into()))
+            .and(who(&demo).and_then(|user| same(user, "demo".into())))
+    });
+
+    report.add("a new contact is written and saved", {
+        let form = Page::open(app, admin_id, &format!("{home}/odoo/contacts/new"))?;
+        started(&form)?;
+        form.run(
+            "const find = async (selector) => {
+                for (let i = 0; i < 100; i++) {
+                    const found = document.querySelector(selector);
+                    if (found) return found;
+                    await new Promise((r) => setTimeout(r, 100));
+                }
+                throw new Error('missing ' + selector);
+             };
+             const name = await find('.o_form_view .o_field_widget[name=name] :is(input, textarea)');
+             name.focus();
+             document.execCommand('insertText', false, 'Señal de prueba ñ');
+             (await find('.o_form_button_save')).click();",
+        )
+        .and_then(|_| {
+            wait("the contact on the server", || {
+                let found = form.run(&format!("{SERVICES} return services.orm.searchCount('res.partner', [['name', '=', 'Señal de prueba ñ']])"));
+                found.ok()?.as_u64().filter(|count| *count > 0)
+            })
+        })
+        .map(|_| ())
+    });
+
+    report.add("an order is downloaded as PDF", {
+        admin.activate()?;
+        admin.run(&format!(
+            "{SERVICES}
+             const [order] = await services.orm.searchRead('sale.order', [], ['name'], {{ limit: 1 }});
+             await services.action.doAction({{
+                 type: 'ir.actions.report', report_type: 'qweb-pdf', report_name: 'sale.report_saleorder',
+                 name: 'order', context: {{ active_ids: [order.id], active_model: 'sale.order' }},
+             }});"
+        ))
+        .and_then(|_| newest_pdf())
+    });
+
+    report.add("an action that opens a window becomes a tab, without a popup warning", {
+        let count = || app.state::<Shell>().snapshot().tabs.len();
+        let before = count();
+        admin.run(&format!(
+            "{SERVICES} await services.action.doAction({{ type: 'ir.actions.act_url', url: '/odoo/contacts', target: 'new' }});
+             await new Promise((r) => setTimeout(r, 300));
+             return document.querySelectorAll('.o_notification').length"
+        ))
+        .and_then(|warnings| same(warnings, 0.into()))
+        .and_then(|()| wait("the tab", || (count() == before + 1).then_some(())))
+    });
+
+    // The admin tabs are behind this one from here on.
+    demo.activate()?;
+    // Odoo delivers recent messages again on connection, so each run needs its own.
+    let hello = format!("hola desde demo {}", std::process::id());
+    report.add("a chat message reaches a tab in the background", {
+        thread::sleep(Duration::from_secs(5));
+        let hidden = admin.js("document.visibilityState")?;
+        demo.run(&format!(
+            "{SERVICES}
+             const [user] = await services.orm.searchRead('res.users', [['login', '=', 'admin']], ['id']);
+             const chat = await services['mail.store'].getChat({{ userId: user.id }});
+             await (chat.thread ?? chat).post('{hello}');"
+        ))
+        .and_then(|_| same(hidden, "hidden".into()))
+        .and_then(|()| wait("the notification", || notified.find("body", &hello)))
+        .and_then(|_| {
+            thread::sleep(Duration::from_secs(2));
+            let all = notified.all();
+            let shown = all.iter().filter(|n| n["body"] == hello.as_str()).count();
+            same(shown, 1)
+        })
+    });
+    Ok(())
+}
+
+fn newest_pdf() -> Outcome {
+    let name = wait("the PDF", || {
+        let files = std::fs::read_dir(super::downloads()).ok()?.flatten();
+        files
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .find(|name| name.ends_with(".pdf"))
+    })?;
+    downloaded(&name, b"%PDF-")
+}

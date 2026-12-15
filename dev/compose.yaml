@@ -1,0 +1,37 @@
+# Disposable Odoo servers for the self-test. Default passwords, loopback only.
+#   docker compose -f dev/compose.yaml up --detach --wait
+name: odoo-client-selftest
+
+x-odoo: &odoo
+  depends_on:
+    db: { condition: service_healthy }
+  environment: { HOST: db, USER: odoo, PASSWORD: odoo }
+  healthcheck:
+    test: ["CMD", "python3", "-c", "import urllib.request as r; r.urlopen('http://localhost:8069/web/login', timeout=5)"]
+    interval: 5s
+    timeout: 10s
+    retries: 120
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: odoo, POSTGRES_PASSWORD: odoo, POSTGRES_DB: postgres }
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "odoo"], interval: 2s, retries: 30 }
+
+  odoo18:
+    <<: *odoo
+    image: odoo:18.0
+    command: ["odoo", "--database=test18", "--init=contacts,mail,sale_management"]
+    ports: ["127.0.0.1:18069:8069"]
+
+  odoo19:
+    <<: *odoo
+    image: odoo:19.0
+    command: ["odoo", "--database=test19", "--init=contacts,mail,sale_management", "--with-demo"]
+    ports: ["127.0.0.1:19069:8069"]
+
+  odoo20:
+    <<: *odoo
+    image: odoo:20.0
+    command: ["odoo", "--database=test20", "--init=contacts,mail,sale_management", "--with-demo"]
+    ports: ["127.0.0.1:20069:8069"]

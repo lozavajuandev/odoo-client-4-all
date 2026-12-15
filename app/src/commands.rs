@@ -1,0 +1,66 @@
+//! Commands for our own interface. `capabilities/ui.json` grants them to the
+//! `ui` webview only. They are async because creating a webview from the main
+//! thread deadlocks on Windows.
+
+use client_core::{Instance, InstanceId, TabId, parse_address};
+use tauri::{AppHandle, Manager};
+
+use crate::shell::{self, Shell, Snapshot};
+
+type Reply<T = ()> = Result<T, String>;
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+#[tauri::command]
+pub async fn ui_state(app: AppHandle) -> Snapshot {
+    app.state::<Shell>().snapshot()
+}
+
+/// The error is a code such as `insecure_http`; the interface translates it.
+#[tauri::command]
+pub async fn ui_add_instance(app: AppHandle, name: String, address: String) -> Reply {
+    let address = parse_address(&address).map_err(|error| {
+        serde_json::to_value(error)
+            .ok()
+            .and_then(|code| code.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    })?;
+    let instance = Instance::new(&name, address);
+    let (id, url) = (instance.id, instance.address.clone());
+    shell::add_instance(&app, instance).map_err(text)?;
+    shell::open_tab(&app, id, url).map_err(text)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ui_remove_instance(app: AppHandle, instance: InstanceId) -> Reply {
+    shell::remove_instance(&app, instance).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn ui_open_tab(app: AppHandle, instance: InstanceId) -> Reply {
+    let address = app
+        .state::<Shell>()
+        .instance(instance)
+        .ok_or("unknown instance")?
+        .address;
+    shell::open_tab(&app, instance, address).map_err(text)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ui_activate_tab(app: AppHandle, tab: TabId) -> Reply {
+    shell::activate_tab(&app, tab).map_err(text)
+}
+
+#[tauri::command]
+pub async fn ui_close_tab(app: AppHandle, tab: TabId) -> Reply {
+    shell::close_tab(&app, tab).map_err(text)
+}
+
+#[tauri::command]
+pub async fn ui_show_home(app: AppHandle, visible: bool) -> Reply {
+    shell::show_home(&app, visible).map_err(text)
+}
