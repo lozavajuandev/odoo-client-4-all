@@ -36,6 +36,7 @@ pub async fn bridge_notify(webview: Webview, title: String, body: String) -> Res
     );
     app.notification()
         .builder()
+        .id(shell::note(app, tab, instance.id))
         // The instance name says who is talking; the page cannot hide it.
         .title(format!("{title} · {}", instance.name))
         .body(body)

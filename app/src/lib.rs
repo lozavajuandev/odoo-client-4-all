@@ -8,10 +8,56 @@ mod selftest;
 mod shell;
 mod store;
 
-use tauri::{Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent};
+use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_notification::NotificationExt;
+
+/// Links and clicks on notifications, which arrive from outside the window.
+fn listen(app: &AppHandle) -> tauri::Result<()> {
+    // Without an installer nobody has told the system about our links.
+    #[cfg(all(
+        debug_assertions,
+        not(feature = "selftest"),
+        any(windows, target_os = "linux")
+    ))]
+    let _ = app.deep_link().register_all();
+
+    let follow = |app: &AppHandle, links: Vec<url::Url>| {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            // One link, one tab: a page cannot open many at once.
+            links.first().map(|link| shell::follow_link(&app, link))
+        });
+    };
+    if let Ok(Some(links)) = app.deep_link().get_current() {
+        follow(app, links);
+    }
+    let handle = app.clone();
+    app.deep_link()
+        .on_open_url(move |event| follow(&handle, event.urls()));
+
+    let handle = app.clone();
+    let _ = app.notification().on_action(move |action| {
+        let id = action.notification().map(|notification| notification.id());
+        let Some(id) = id.filter(|_| action.action_id() == "tap") else {
+            return;
+        };
+        let app = handle.clone();
+        tauri::async_runtime::spawn_blocking(move || shell::answer_notification(&app, id));
+    });
+    Ok(())
+}
 
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // A link starts a second copy there, which hands it to this one and leaves.
+    // It has to be the first plugin. macOS does this by itself.
+    #[cfg(not(any(target_os = "macos", feature = "selftest")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        let _ = shell::come_forward(app);
+    }));
+    let builder = builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         // By default it catches clicks on new-window links in every page and sends
         // them to a command that pages may not call, so the link does nothing.
@@ -28,6 +74,7 @@ pub fn run() {
             commands::ui_activate_tab,
             commands::ui_close_tab,
             commands::ui_move_tab,
+            commands::ui_reopen_tab,
             commands::ui_show,
             commands::ui_show_download,
             commands::ui_set_preferences,
@@ -38,6 +85,7 @@ pub fn run() {
         ])
         .setup(|app| {
             shell::start(app.handle())?;
+            listen(app.handle())?;
             #[cfg(feature = "selftest")]
             selftest::start(app.handle().clone());
             Ok(())

@@ -11,6 +11,9 @@
 <body>
   <header data-tauri-drag-region>
     <div id="buttons" data-tauri-drag-region>
+      <button id="find" type="button">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+      </button>
       <button id="saved" type="button" hidden>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.8 7L8 10.2 11.2 7M2.5 13.5h11"/></svg>
       </button>
@@ -24,6 +27,11 @@
     <div id="tabs" role="tablist"></div>
     <button id="new" type="button"><span aria-hidden="true">+</span> <span data-text="newTab"></span></button>
   </header>
+  <main id="finder" hidden>
+    <input role="combobox" aria-expanded="true" aria-controls="found" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <ul id="found" role="listbox"></ul>
+    <p data-text="nothing"></p>
+  </main>
   <main id="downloads" hidden>
     <h1 data-text="downloads"></h1>
     <ul></ul>

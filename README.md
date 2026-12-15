@@ -24,7 +24,11 @@ nobody has used them day to day.
   unsaved changes, a half-written message, a call or a point of sale stay awake,
   and so does one tab per account to receive messages.
 - Lists the files you save and shows them in their folder.
-- Turns Odoo's chat notifications into system notifications.
+- Turns Odoo's chat notifications into system notifications. A click on one goes
+  to its tab, and the icon shows how many messages are unread.
+- Finds a tab, an account or a closed tab as you type (`Cmd+Shift+K`).
+- Opens links such as `ohdoo://open?url=https://company.odoo.com/odoo/sales`,
+  when the address belongs to one of your accounts.
 - Sends links that leave your Odoo to your browser.
 
 It shows Odoo with the web engine of the system (WebKit on macOS, WebView2 on
@@ -64,9 +68,16 @@ cargo run
 ```
 
 Shortcuts on macOS: `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
-`Ctrl+Tab` next, `Cmd+R` reload, `Cmd+Shift+S` hide or show the tabs,
+`Ctrl+Tab` next, `Cmd+R` reload, `Cmd+Shift+K` find, `Cmd+Shift+S` hide or show the tabs,
 `Cmd+Shift+E` move them to the left or to the top, `Ctrl+Shift+PageUp` and
 `Ctrl+Shift+PageDown` move the tab, `Cmd+Alt+L` downloads.
+
+To send the page you see in your browser to the app, save this as a bookmark.
+Links need the installed app, not `cargo run`, on macOS:
+
+```
+javascript:location.href='ohdoo://open?url='+encodeURIComponent(location.href)
+```
 
 | Folder | Contents |
 | --- | --- |

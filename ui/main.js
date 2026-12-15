@@ -10,6 +10,7 @@ const TEXT = {
         has_credentials: "Remove the user and password from the address.",
         downloads: "Downloads", noDownloads: "Files you save from Odoo appear here until you close the app.",
         running: "Saving…", done: "Show in folder", failed: "Not saved", asleep: "Asleep: loads when you open it",
+        find: "Find a tab or instance", nothing: "Nothing matches.", closed: "Closed", open: "New tab",
     },
     es: {
         instances: "Instancias", add: "Agregar una instancia", address: "Dirección", name: "Nombre (opcional)",
@@ -20,6 +21,7 @@ const TEXT = {
         has_credentials: "Quita el usuario y la contraseña de la dirección.",
         downloads: "Descargas", noDownloads: "Los archivos que guardes desde Odoo aparecen aquí hasta que cierres la app.",
         running: "Guardando…", done: "Ver en la carpeta", failed: "No se guardó", asleep: "Dormida: carga cuando la abras",
+        find: "Buscar una pestaña o instancia", nothing: "Nada coincide.", closed: "Cerrada", open: "Nueva pestaña",
     },
 };
 const language = navigator.language.startsWith("es") ? "es" : "en";
@@ -108,12 +110,79 @@ function downloadElement(download) {
     return element;
 }
 
+// Lowercase and without accents, so that "nomina" finds "Nómina".
+const plain = (string) => string.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** What the finder offers, best first: open tabs, instances, closed tabs. */
+function findable(state) {
+    const place = (id) => state.instances.findIndex((instance) => instance.id === id);
+    const item = (instance, title, note, run) => {
+        const position = place(instance);
+        const name = state.instances[position]?.name ?? "";
+        const owner = name === (title || name) ? "" : name;
+        return { color: position % COLORS, title: title || name, note: [owner, note].filter(Boolean).join(" · "), run };
+    };
+    const tabs = state.recent.filter((id) => id !== state.active).concat(state.active ?? []);
+    return [
+        ...tabs.map((id) => {
+            const tab = state.tabs.find((tab) => tab.id === id);
+            return item(tab.instance, tab.title, "", () => invoke("ui_activate_tab", { tab: id }));
+        }),
+        ...state.instances.map(({ id, name }) =>
+            item(id, name, text.open, () => invoke("ui_open_tab", { instance: id }))),
+        ...state.closed.map((tab, position) =>
+            item(tab.instance, tab.title, text.closed, () => invoke("ui_reopen_tab", { place: position }))),
+    ];
+}
+
+/** Every word has to appear; titles that start with the first one go first. */
+function matching(items, query) {
+    const words = plain(query).split(/\s+/).filter(Boolean);
+    if (!words.length) return items;
+    const rank = ({ title }) => {
+        const at = plain(title).indexOf(words[0]);
+        return at === 0 ? 0 : at > 0 && plain(title)[at - 1] === " " ? 1 : at > 0 ? 2 : 3;
+    };
+    return items
+        .filter(({ title, note }) => words.every((word) => plain(`${title} ${note}`).includes(word)))
+        .sort((a, b) => rank(a) - rank(b));
+}
+
+let found = [];
+let chosen = 0;
+function search(state) {
+    found = matching(findable(state), $("#finder input").value);
+    $("#finder p").hidden = found.length > 0;
+    $("#found").replaceChildren(...found.map((one, position) => {
+        const element = document.createElement("li");
+        element.id = `found-${position}`;
+        element.role = "option";
+        element.dataset.instance = one.color;
+        const title = document.createElement("strong");
+        title.textContent = one.title;
+        const note = document.createElement("small");
+        note.textContent = one.note;
+        element.append(title, note);
+        element.addEventListener("click", one.run);
+        return element;
+    }));
+    choose(0);
+}
+function choose(position) {
+    chosen = Math.max(0, Math.min(position, found.length - 1));
+    [...$("#found").children].forEach((element, at) => (element.ariaSelected = String(at === chosen)));
+    const element = $("#found").children[chosen];
+    $("#finder input").setAttribute("aria-activedescendant", element?.id ?? "");
+    element?.scrollIntoView({ block: "nearest" });
+}
+
 function describe(element, label) {
     element.title = element.ariaLabel = label;
 }
 
 let drawnInstances;
 let preferences;
+let shown;
 let pressed = false;
 let waiting;
 function draw(state) {
@@ -131,6 +200,13 @@ function draw(state) {
     describe($("#hide"), preferences.tabs_hidden ? text.show : text.hide);
     $("#tabs").replaceChildren(...state.tabs.map((tab) => tabElement(tab, state)));
     $("#home").hidden = state.view !== "instances";
+    $("#finder").hidden = state.view !== "finder";
+    if (state.view === "finder" && shown !== "finder") {
+        $("#finder input").value = "";
+        $("#finder input").focus();
+        search(state);
+    }
+    shown = state.view;
     $("#downloads").hidden = state.view !== "downloads";
     $("#downloads ul").replaceChildren(...state.downloads.map(downloadElement));
     $("#downloads p").hidden = state.downloads.length > 0;
@@ -199,6 +275,22 @@ function startDrag(down, element, tab) {
 
 describe($("#new"), text.newTab);
 describe($("#saved"), text.downloads);
+describe($("#find"), text.find);
+$("#finder input").placeholder = $("#finder input").ariaLabel = text.find;
+$("#find").addEventListener("click", () => toggle("finder"));
+$("#finder input").addEventListener("input", async () => search(await invoke("ui_state")));
+$("#finder input").addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step) choose(chosen + step);
+    else if (event.key === "Enter") found[chosen]?.run();
+    else return;
+    event.preventDefault();
+});
+addEventListener("keydown", async (event) => {
+    if (event.key !== "Escape" || shown === "page" || event.isComposing) return;
+    if ((await invoke("ui_state")).tabs.length) invoke("ui_show", { view: "page" });
+});
 $("#saved").addEventListener("click", () => toggle("downloads"));
 $("#side").addEventListener("click", () => {
     const tabs_side = preferences.tabs_side === "top" ? "left" : "top";

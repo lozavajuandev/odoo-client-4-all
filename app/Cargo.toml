@@ -26,6 +26,7 @@ client-core = { path = "../crates/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2.13", features = ["unstable"] }
+tauri-plugin-deep-link = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tokio = { version = "1", features = ["sync", "time"] }
@@ -39,3 +40,6 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics = { version = "0.3", features = ["CGWindow", "CGImage"] }
 objc2-foundation = { version = "0.3", features = ["block2", "NSArray", "NSDate", "NSData", "NSDictionary", "NSGeometry", "NSUUID"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKNavigationAction", "WKFrameInfo", "WKNavigationDelegate", "WKWebsiteDataStore", "WKWebsiteDataRecord", "block2"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

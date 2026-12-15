@@ -77,6 +77,16 @@ li strong, li small { display: block; overflow: hidden; text-overflow: ellipsis;
 li strong { font-weight: 550; }
 li small { color: var(--quiet); }
 [hidden] { display: none !important; }
+#finder { padding-top: 32px; }
+#finder > * { width: min(560px, 100%); }
+#finder input { display: block; padding: 11px 14px; font-size: 15px; border-radius: 9px; }
+#finder ul { margin-top: 10px; }
+#finder li { gap: 10px; padding: 9px 14px; border: 0; border-radius: 7px; }
+#finder li::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--instance); }
+#finder li:hover { background: color-mix(in srgb, var(--strip) 60%, transparent); }
+#finder li[aria-selected="true"] { background: var(--strip); }
+#finder small { flex: none; max-width: 45%; margin-left: auto; }
+#finder p { padding: 0 14px; color: var(--quiet); }
 #downloads strong { flex: 1; padding: 10px 8px; user-select: text; }
 #downloads small { padding: 6px 10px; }
 #downloads p { color: var(--quiet); }
