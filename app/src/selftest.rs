@@ -439,7 +439,10 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
     #[cfg(target_os = "macos")]
     report.add("arrow keys only move the cursor", typing(&a3));
     #[cfg(target_os = "macos")]
-    report.add("Cmd+K reaches the page, where Odoo uses it", command_k(&a3));
+    report.add(
+        "Cmd+K and Cmd+S are for Odoo, Cmd+Shift+S is ours",
+        command_keys(&a3),
+    );
     report.add(
         "idle tabs sleep, except the needed ones",
         sleeping(app, &a2),
@@ -564,13 +567,26 @@ fn typing(page: &Page) -> Outcome {
 }
 
 #[cfg(target_os = "macos")]
-fn command_k(page: &Page) -> Outcome {
-    page.js(
-        "window.__k = 0; addEventListener('keydown', (e) => { if (e.metaKey && e.key === 'k') window.__k++; }); 0",
-    )?;
-    page.press(&[crate::macos::Key::COMMAND_K])?;
-    thread::sleep(Duration::from_millis(200));
-    same(page.js("window.__k")?, 1.into())
+fn command_keys(page: &Page) -> Outcome {
+    use crate::macos::Key;
+    let shell = page.app.state::<Shell>();
+    let hidden = || shell.snapshot().preferences.tabs_hidden;
+    let before = hidden();
+    page.js("window.__keys = []; addEventListener('keydown', (e) => {
+             if (e.metaKey) window.__keys.push((e.shiftKey ? 'Shift+' : '') + e.key.toLowerCase());
+         }); 0")?;
+    page.press(&[Key::COMMAND_K, Key::COMMAND_S])?;
+    thread::sleep(Duration::from_millis(300));
+    same(page.js("window.__keys.join()")?, "k,s".into())?;
+    same((hidden(), shell.snapshot().view), (before, View::Page))?;
+    // With Shift it is ours, and the page does not see it.
+    page.press(&[Key::COMMAND_SHIFT_S])?;
+    wait("the tabs to change", || (hidden() != before).then_some(()))?;
+    page.press(&[Key::COMMAND_SHIFT_S])?;
+    wait("the tabs to change back", || {
+        (hidden() == before).then_some(())
+    })?;
+    same(page.js("window.__keys.join()")?, "k,s".into())
 }
 
 fn blank_link(app: &AppHandle, page: &Page) -> Outcome {

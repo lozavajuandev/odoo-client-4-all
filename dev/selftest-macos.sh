@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the self-test as a bundled app, because macOS does not give the keyboard
-# to a bare executable. Then runs it again without our two corrections to show
+# to a bare executable. Then runs it again without our corrections to show
 # that they are still needed.
 set -eu
 cd "$(dirname "$0")/.."
@@ -28,7 +28,7 @@ grep -q ' 0 failed, ' "$out" || exit 1
 
 echo "--- without the corrections ---"
 run --env SELFTEST_WITHOUT_CORRECTIONS=1
-for check in 'arrow keys only move' 'leaving the instance opens'; do
+for check in 'arrow keys only move' 'leaving the instance opens' 'Cmd+K and Cmd+S'; do
     grep -q "FAIL  $check" "$out" ||
         echo "::warning::The correction behind '$check' may no longer be needed"
 done

@@ -1,6 +1,7 @@
-//! Two corrections to how Tauri's child webviews behave on macOS, plus the menu.
+//! Three corrections to how Tauri behaves on macOS, plus the menu.
 //!
-//! Both replace one Objective-C method and call the original. Remove each one
+//! Two replace one Objective-C method and call the original; the third changes
+//! the keys of the menu. Remove each one
 //! when upstream fixes the problem; `selftest` shows whether it is still needed.
 #![allow(unsafe_code)]
 
@@ -14,8 +15,11 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Imp, Sel},
     sel,
 };
-use objc2_app_kit::{NSEvent, NSView, NSWindow, NSWindowButton, NSWindowOrderingMode};
-use objc2_foundation::{NSDate, NSEdgeInsets, NSUUID};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventModifierFlags, NSMenu, NSView, NSWindow, NSWindowButton,
+    NSWindowOrderingMode,
+};
+use objc2_foundation::{NSDate, NSEdgeInsets, NSString, NSUUID};
 use objc2_web_kit::{WKNavigationAction, WKWebView, WKWebsiteDataStore};
 use tauri::{
     AppHandle, Runtime,
@@ -50,6 +54,11 @@ pub fn install(webview: &PlatformWebview) {
     if std::env::var_os("SELFTEST_WITHOUT_CORRECTIONS").is_some() {
         return;
     }
+    if let Some(main) = MainThreadMarker::new()
+        && let Some(menu) = NSApplication::sharedApplication(main).mainMenu()
+    {
+        respect_shift(&menu);
+    }
     // SAFETY: both pointers are valid during `with_webview`, which runs on the
     // main thread. The replacements have the signatures AppKit and WebKit
     // declare for these methods.
@@ -70,6 +79,21 @@ pub fn install(webview: &PlatformWebview) {
             if let Some(old) = replace(delegate.class(), c"WryNavigationDelegate", method, new) {
                 let _ = DECIDE_POLICY.set(mem::transmute::<Imp, DecidePolicy>(old));
             }
+        }
+    }
+}
+
+/// The menu library writes every key in lowercase, and macOS then ignores Shift:
+/// the item for Cmd+Shift+K would answer to Cmd+K, which belongs to Odoo.
+fn respect_shift(menu: &NSMenu) {
+    for item in menu.itemArray() {
+        if let Some(menu) = item.submenu() {
+            respect_shift(&menu);
+        }
+        let shift = NSEventModifierFlags::Shift;
+        if item.keyEquivalentModifierMask().contains(shift) {
+            let key = item.keyEquivalent().to_string().to_uppercase();
+            item.setKeyEquivalent(&NSString::from_str(&key));
         }
     }
 }
@@ -341,7 +365,7 @@ pub fn covered_top(webview: &PlatformWebview) -> f64 {
 /// Saves what the window server shows of our own window, title bar included.
 #[cfg(feature = "selftest")]
 pub fn picture(file: &std::path::Path) -> bool {
-    use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSBitmapImageRep};
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     #[allow(deprecated)] // Its replacement asks for permission to record the screen.
     use objc2_core_graphics::CGWindowListCreateImage;
@@ -410,6 +434,8 @@ impl Key {
     pub const UP: Self = Self(126, "\u{f700}", Self::ARROW);
     pub const ENTER: Self = Self(36, "\r", 0);
     pub const COMMAND_K: Self = Self(40, "k", 1 << 20);
+    pub const COMMAND_S: Self = Self(1, "s", 1 << 20);
+    pub const COMMAND_SHIFT_S: Self = Self(1, "S", (1 << 20) | (1 << 17));
 }
 
 /// Brings the app to the front. macOS only gives a text input context to the
@@ -438,8 +464,8 @@ pub fn is_in_front() -> bool {
 /// the system. Main thread only.
 #[cfg(feature = "selftest")]
 pub fn press(key: &Key) {
-    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
-    use objc2_foundation::{NSPoint, NSString};
+    use objc2_app_kit::NSEventType;
+    use objc2_foundation::NSPoint;
 
     let Some(main) = MainThreadMarker::new() else {
         return;
