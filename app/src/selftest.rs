@@ -443,6 +443,10 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
             });
             (done.count() == 2).then_some(())
         })
+        .map_err(|error| {
+            let downloads = app.state::<Shell>().snapshot().downloads;
+            format!("{error}; {downloads:?}")
+        })
         .and_then(|()| {
             wait("the tab to close", || {
                 (app.state::<Shell>().snapshot().tabs.len() == before).then_some(())
