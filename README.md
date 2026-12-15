@@ -71,7 +71,8 @@ cargo run
 Shortcuts on macOS (on Windows and Linux, `Ctrl` takes the place of `Cmd`): `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
 `Ctrl+Tab` next, `Cmd+R` reload, `Cmd+Shift+K` find, `Cmd+Shift+S` hide or show the tabs,
 `Cmd+Shift+E` move them to the left or to the top, `Ctrl+Shift+PageUp` and
-`Ctrl+Shift+PageDown` move the tab, `Cmd+Alt+L` downloads.
+`Ctrl+Shift+PageDown` move the tab, `Cmd+Alt+L`
+downloads (`Ctrl+J` on Windows and Linux).
 
 To send the page you see in your browser to the app, save this as a bookmark.
 Links need the installed app, not `cargo run`, on macOS:

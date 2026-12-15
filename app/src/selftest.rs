@@ -659,7 +659,7 @@ fn command_keys(page: &Page) -> Outcome {
 }
 
 /// Presses Ctrl+Shift+K on an Odoo page, and again on our own interface with
-/// Ctrl+Alt+L, then checks that a page cannot press keys by itself.
+/// Ctrl+J, then checks that a page cannot press keys by itself.
 #[cfg(not(target_os = "macos"))]
 fn shortcuts(app: &AppHandle, page: &Page) -> Outcome {
     let shell = app.state::<Shell>();
@@ -682,9 +682,23 @@ fn shortcuts(app: &AppHandle, page: &Page) -> Outcome {
         let seen = page.js("JSON.stringify([document.hasFocus(), window.__seen])");
         format!("{error}; focus and keys: {seen:?}")
     })?;
-    press_keys("ctrl+alt+l", "^%l")?;
+    let interface = Page {
+        app: app.clone(),
+        tab: page.tab,
+        webview: app.get_webview(shell::UI).ok_or("no interface")?,
+    };
+    interface.js(
+        "window.__seen = []; addEventListener('keydown',
+             (e) => window.__seen.push([e.key, e.code, e.ctrlKey, e.altKey, e.shiftKey]), true); 0",
+    )?;
+    interface.take_keyboard()?;
+    press_keys("ctrl+j", "^j")?;
     wait("the downloads", || {
         (shell.snapshot().view == View::Downloads).then_some(())
+    })
+    .map_err(|error| {
+        let seen = interface.js("JSON.stringify([document.hasFocus(), window.__seen])");
+        format!("{error}; focus and keys: {seen:?}")
     })
 }
 

@@ -18,7 +18,7 @@
         "Ctrl+Shift+E": "move-tabs",
         "Ctrl+Shift+PageUp": "tab-back",
         "Ctrl+Shift+PageDown": "tab-forward",
-        "Ctrl+Alt+L": "downloads",
+        "Ctrl+J": "downloads",
     };
     // The letter on the key, since layouts move them around. Where the layout has
     // other letters, such as Cyrillic, the place of the key on a US keyboard.
