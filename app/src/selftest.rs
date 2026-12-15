@@ -485,7 +485,18 @@ fn blank_link(app: &AppHandle, page: &Page) -> Outcome {
     #[cfg(target_os = "macos")]
     page.press(&[crate::macos::Key::ENTER])?;
     #[cfg(not(target_os = "macos"))]
-    press_enter()?;
+    {
+        wait("the page to have the keyboard", || {
+            if page.js("document.hasFocus()") == Ok(Value::Bool(true)) {
+                return Some(());
+            }
+            let _ = page.webview.window().set_focus();
+            let _ = page.webview.set_focus();
+            thread::sleep(Duration::from_millis(250));
+            None
+        })?;
+        press_enter()?;
+    }
     wait("the tab", || {
         let tabs = app.state::<Shell>().snapshot().tabs;
         tabs.iter().any(|t| t.url.path() == "/blank").then_some(())

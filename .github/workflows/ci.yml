@@ -50,7 +50,7 @@ jobs:
         run: |
           cargo build -p client-app --features selftest --locked
           xvfb-run --auto-servernum dbus-run-session -- \
-            sh -c 'openbox & timeout 300 target/debug/client-app'
+            sh -c 'openbox & sleep 3; timeout 300 target/debug/client-app'
 
       - name: Self-test (Windows)
         if: runner.os == 'Windows'
