@@ -349,9 +349,7 @@ pub async fn remove_instance(app: &AppHandle, id: InstanceId) -> tauri::Result<(
             .map(|tab| tab.id)
             .collect()
     };
-    for tab in open {
-        close_tab(app, tab)?;
-    }
+    close_tabs(app, &open)?;
     {
         let mut state = shell.lock();
         state.instances.retain(|instance| instance.id != id);
@@ -694,16 +692,26 @@ pub fn shift_tab(app: &AppHandle, offset: isize) {
 }
 
 pub fn close_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
-    let closed = {
+    close_tabs(app, &[id])
+}
+
+/// All at once, so that none of them wakes when the one before it closes.
+pub fn close_tabs(app: &AppHandle, ids: &[TabId]) -> tauri::Result<()> {
+    let closed: Vec<Tab> = {
         let shell = app.state::<Shell>();
         let mut state = shell.lock();
-        state.limits.remove(&id);
-        state.blank.remove(&id);
-        state.downloads.abandon(id);
-        state.tabs.close(id)
+        let close = |id: &TabId| {
+            state.limits.remove(id);
+            state.blank.remove(id);
+            state.downloads.abandon(*id);
+            state.tabs.close(*id)
+        };
+        ids.iter().filter_map(close).collect()
     };
-    if let Some(webview) = closed.and_then(|tab| app.get_webview(&tab_label(&tab))) {
-        webview.close()?;
+    for tab in closed {
+        if let Some(webview) = app.get_webview(&tab_label(&tab)) {
+            webview.close()?;
+        }
     }
     show_active(app)
 }

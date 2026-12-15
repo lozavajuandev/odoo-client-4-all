@@ -515,9 +515,8 @@ fn sleeping(app: &AppHandle, page: &Page) -> Outcome {
 fn restoring(app: &AppHandle) -> Outcome {
     let shell = app.state::<Shell>();
     let saved = shell.session();
-    for tab in shell.snapshot().tabs {
-        shell::close_tab(app, tab.id).map_err(text)?;
-    }
+    let open: Vec<TabId> = shell.snapshot().tabs.iter().map(|tab| tab.id).collect();
+    shell::close_tabs(app, &open).map_err(text)?;
     same(shell.snapshot().tabs.len(), 0)?;
     shell::restore(app, saved.clone()).map_err(text)?;
     same(shell.session(), saved)?;
