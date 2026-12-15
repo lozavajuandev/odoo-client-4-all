@@ -476,16 +476,55 @@ fn command_k(page: &Page) -> Outcome {
 }
 
 fn blank_link(app: &AppHandle, page: &Page) -> Outcome {
-    // WebKit ignores the click unless a person made it, hence the key.
+    // Engines ignore the click unless a person made it, hence the key.
+    page.js(
+        "window.__seen = []; document.getElementById('blank').focus();
+         for (const type of ['keydown', 'click'])
+             addEventListener(type, (e) => window.__seen.push(`${type} ${e.key ?? ''}`), true); 0",
+    )?;
     #[cfg(target_os = "macos")]
-    {
-        page.js("document.getElementById('blank').focus(); 0")?;
-        page.press(&[crate::macos::Key::ENTER])?;
-    }
+    page.press(&[crate::macos::Key::ENTER])?;
     #[cfg(not(target_os = "macos"))]
-    page.js("document.getElementById('blank').click(); 0")?;
+    {
+        wait("the page to have the keyboard", || {
+            if page.js("document.hasFocus()") == Ok(Value::Bool(true)) {
+                return Some(());
+            }
+            let _ = page.webview.window().set_focus();
+            let _ = page.webview.set_focus();
+            thread::sleep(Duration::from_millis(250));
+            None
+        })?;
+        press_enter()?;
+    }
     wait("the tab", || {
         let tabs = app.state::<Shell>().snapshot().tabs;
         tabs.iter().any(|t| t.url.path() == "/blank").then_some(())
     })
+    .map_err(|error| {
+        // Tells a key that never arrived from a link that did nothing.
+        let seen = page.js("JSON.stringify([document.hasFocus(), window.__seen])");
+        format!("{error}; focus and events: {seen:?}")
+    })
+}
+
+/// Types on the real keyboard queue: whatever window is in front receives it.
+#[cfg(not(target_os = "macos"))]
+fn press_enter() -> Outcome {
+    thread::sleep(Duration::from_millis(500));
+    #[cfg(target_os = "linux")]
+    let command = ("xdotool", ["key", "Return"]);
+    // Windows does not let a program take the front by itself.
+    #[cfg(windows)]
+    let script = format!(
+        "$s = New-Object -ComObject WScript.Shell; $s.AppActivate({}); Start-Sleep -Milliseconds 500; $s.SendKeys('{{ENTER}}')",
+        std::process::id()
+    );
+    #[cfg(windows)]
+    let command = ("powershell", ["-Command", script.as_str()]);
+    let status = std::process::Command::new(command.0)
+        .args(command.1)
+        .status()
+        .map_err(|error| format!("{}: {error}", command.0))?;
+    same(status.success(), true)
 }

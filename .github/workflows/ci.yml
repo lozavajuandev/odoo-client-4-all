@@ -6,10 +6,6 @@ on:
 
 permissions: { contents: read }
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   # A check that does not run counts as a failure here.
@@ -40,7 +36,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev \
-            build-essential dbus-x11 openbox xvfb
+            build-essential dbus-x11 openbox xdotool xvfb
 
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -54,7 +50,7 @@ jobs:
         run: |
           cargo build -p client-app --features selftest --locked
           xvfb-run --auto-servernum dbus-run-session -- \
-            sh -c 'openbox & timeout 300 target/debug/client-app'
+            sh -c 'openbox & sleep 3; timeout 300 target/debug/client-app'
 
       - name: Self-test (Windows)
         if: runner.os == 'Windows'
