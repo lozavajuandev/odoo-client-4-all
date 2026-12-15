@@ -1,24 +1,25 @@
-//! The list of instances on disk. It never holds passwords or cookies: those
-//! stay in each instance's browsing profile, managed by the web engine.
+//! The list of instances and the preferences on disk. Passwords and cookies are
+//! never here: those stay in each instance's browsing profile, managed by the web
+//! engine.
 
 use std::{fs, io, path::Path};
 
-use client_core::Instance;
+use serde::{Serialize, de::DeserializeOwned};
 
-pub fn load(path: &Path) -> io::Result<Vec<Instance>> {
+pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error),
     }
 }
 
-/// Writes to a temporary file first, so a crash never leaves half a list.
-pub fn save(path: &Path, instances: &[Instance]) -> io::Result<()> {
+/// Writes to a temporary file first, so a crash never leaves half a file.
+pub fn save<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_vec_pretty(instances)?)?;
+    fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
     fs::rename(&temporary, path)
 }

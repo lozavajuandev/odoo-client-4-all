@@ -1,10 +1,12 @@
-# odoo-client-4-all
+# Ohdoo
+
+<img src="app/icons/128x128.png" width="96" alt="">
 
 A desktop client for [Odoo](https://www.odoo.com) with tabs and several accounts
 side by side. Written in Rust, for macOS, Windows and Linux.
 
 > **Independent project.** It is not affiliated with or endorsed by Odoo S.A.
-> "Odoo" is a trademark of Odoo S.A. The name of this repository is provisional.
+> "Odoo" is a trademark of Odoo S.A.
 
 **Status: technical prototype.** There are no releases yet. macOS is the platform
 under development; Windows and Linux are built and tested on every change, but
@@ -15,6 +17,8 @@ nobody has used them day to day.
 - Opens pages of one or more Odoo servers in tabs of a single window.
 - Keeps each account in its own browsing profile: sign in to one server as two
   people at the same time, and nothing is shared.
+- Puts the tabs on top or on the left, and hides them until the mouse touches the
+  edge of the window.
 - Turns Odoo's chat notifications into system notifications.
 - Sends links that leave your Odoo to your browser.
 
@@ -49,11 +53,12 @@ You need [Rust](https://rustup.rs) 1.92 or later and the
 [system packages that Tauri asks for](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
-cargo run -p client-app
+cargo run
 ```
 
 Shortcuts on macOS: `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
-`Ctrl+Tab` next, `Cmd+R` reload.
+`Ctrl+Tab` next, `Cmd+R` reload, `Cmd+Shift+S` hide or show the tabs,
+`Cmd+Shift+E` move them to the left or to the top.
 
 | Folder | Contents |
 | --- | --- |
@@ -69,11 +74,11 @@ Shortcuts on macOS: `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
 cargo test --workspace
 
 # Drives the real app against local pages.
-cargo run -p client-app --features selftest
+cargo run -p ohdoo --features selftest
 
 # The same against a real Odoo. Needs Docker.
 docker compose -f dev/compose.yaml up --detach --wait
-SELFTEST_ODOO=http://localhost:19069,test19 cargo run -p client-app --features selftest
+SELFTEST_ODOO=http://localhost:19069,test19 cargo run -p ohdoo --features selftest
 ```
 
 On macOS the keyboard checks need an unlocked screen and the bundled app; they
