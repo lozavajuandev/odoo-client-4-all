@@ -1,3 +1,4 @@
+mod actions;
 mod bridge;
 mod commands;
 mod downloads;
@@ -82,6 +83,7 @@ pub fn run() {
             bridge::bridge_notify,
             bridge::bridge_open,
             bridge::bridge_print,
+            actions::shortcut,
         ])
         .setup(|app| {
             shell::start(app.handle())?;
@@ -93,7 +95,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder
         .menu(macos::menu)
-        .on_menu_event(|app, event| macos::on_menu(app, event.id().0.clone()));
+        .on_menu_event(|app, event| actions::from_menu(app, event.id().as_ref()));
 
     builder
         .build(tauri::generate_context!())

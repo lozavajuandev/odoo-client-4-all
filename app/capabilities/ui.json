@@ -19,6 +19,7 @@
     "allow-ui-show",
     "allow-ui-show-download",
     "allow-ui-set-preferences",
-    "allow-ui-reveal-tabs"
+    "allow-ui-reveal-tabs",
+    "allow-shortcut"
   ]
 }

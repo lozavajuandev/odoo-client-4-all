@@ -8,7 +8,7 @@
 use std::{cell::Cell, ffi::CStr, mem, sync::OnceLock};
 
 use block2::RcBlock;
-use client_core::{Frame, InstanceId, TabsSide};
+use client_core::{Frame, InstanceId};
 use objc2::{
     MainThreadMarker,
     rc::Retained,
@@ -27,8 +27,6 @@ use tauri::{
     webview::PlatformWebview,
 };
 use tokio::sync::oneshot;
-
-use crate::shell::{self, View};
 
 type KeyDown = unsafe extern "C-unwind" fn(&NSView, Sel, &NSEvent);
 type DecidePolicy =
@@ -312,48 +310,6 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     MenuBuilder::new(app)
         .items(&[&program, &file, &edit, &view, &window])
         .build()
-}
-
-/// Away from the main thread, because bringing a tab to the front may load it.
-pub fn on_menu(app: &AppHandle, id: String) {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || obey(&app, &id));
-}
-
-fn obey(app: &AppHandle, id: &str) {
-    use tauri::Manager;
-    let shell = app.state::<shell::Shell>();
-    let _ = match id {
-        "new-tab" => shell::show(app, View::Instances),
-        "downloads" => shell::show(app, View::Downloads),
-        "reopen-tab" => shell::reopen_tab(app, 0),
-        "find" => shell::show(app, View::Finder),
-        "close-tab" => match shell.active_tab() {
-            Some(tab) => shell::close_tab(app, tab),
-            None => Ok(()),
-        },
-        "reload" => shell::active_webview(app).map_or(Ok(()), |webview| webview.reload()),
-        "hide-tabs" => {
-            let mut preferences = shell.snapshot().preferences;
-            preferences.tabs_hidden = !preferences.tabs_hidden;
-            shell::set_preferences(app, preferences, false)
-        }
-        "move-tabs" => {
-            let mut preferences = shell.snapshot().preferences;
-            preferences.tabs_side = match preferences.tabs_side {
-                TabsSide::Top => TabsSide::Left,
-                TabsSide::Left => TabsSide::Top,
-            };
-            shell::set_preferences(app, preferences, false)
-        }
-        "next-tab" => shell::activate_neighbour(app, 1),
-        "previous-tab" => shell::activate_neighbour(app, -1),
-        "tab-forward" | "tab-back" => {
-            shell::shift_tab(app, if id == "tab-forward" { 1 } else { -1 });
-            Ok(())
-        }
-        _ => Ok(()),
-    };
 }
 
 /// How much of the top of a page the system believes to be covered.

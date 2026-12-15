@@ -1,4 +1,4 @@
-//! The only commands an Odoo page can call. Treat every argument as hostile:
+//! The commands an Odoo page can call, besides the shortcuts in `actions.rs`. Treat every argument as hostile:
 //! the page may run third-party code.
 
 use client_core::{Decision, Frame, TabId, decide};
@@ -69,7 +69,10 @@ pub async fn bridge_print(webview: Webview) -> Result<(), String> {
 }
 
 /// Who is calling, checked against our own records rather than the page's word.
-fn sender(webview: &Webview, request: Request) -> Result<(TabId, client_core::Instance), String> {
+pub fn sender(
+    webview: &Webview,
+    request: Request,
+) -> Result<(TabId, client_core::Instance), String> {
     let shell = webview.state::<Shell>();
     let (tab, instance) = shell.tab_of(webview.label()).ok_or("not a tab")?;
     let url = webview.url().map_err(|error| error.to_string())?;
