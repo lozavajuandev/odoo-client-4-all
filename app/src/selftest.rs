@@ -676,6 +676,11 @@ fn shortcuts(app: &AppHandle, page: &Page) -> Outcome {
     press_keys("ctrl+shift+k", "^+k")?;
     wait("the finder", || {
         (shell.snapshot().view == View::Finder).then_some(())
+    })
+    .map_err(|error| {
+        // Keys that reached the page and were not taken as a shortcut.
+        let seen = page.js("JSON.stringify([document.hasFocus(), window.__seen])");
+        format!("{error}; focus and keys: {seen:?}")
     })?;
     press_keys("ctrl+alt+l", "^%l")?;
     wait("the downloads", || {
