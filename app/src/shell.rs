@@ -113,10 +113,12 @@ impl Shell {
         .allow(Instant::now())
     }
 
+    #[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
     pub fn active_tab(&self) -> Option<TabId> {
         self.lock().tabs.active()
     }
 
+    #[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
     pub fn neighbour_tab(&self, offset: isize) -> Option<TabId> {
         self.lock().tabs.neighbour(offset)
     }
@@ -471,6 +473,7 @@ pub fn close_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
     layout(app)
 }
 
+#[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
 pub fn reopen_tab(app: &AppHandle) -> tauri::Result<()> {
     let closed = app.state::<Shell>().lock().tabs.pop_closed();
     if let Some((instance, url)) = closed {
