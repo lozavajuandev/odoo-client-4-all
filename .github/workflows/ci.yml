@@ -6,10 +6,6 @@ on:
 
 permissions: { contents: read }
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   # A check that does not run counts as a failure here.
