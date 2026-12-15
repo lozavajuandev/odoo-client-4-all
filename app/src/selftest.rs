@@ -21,7 +21,7 @@ use client_core::{Instance, InstanceId, TabId, parse_address};
 use serde_json::Value;
 use tauri::{AppHandle, Listener, Manager, Webview};
 
-use crate::shell::{self, Shell};
+use crate::shell::{self, Shell, View};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -430,11 +430,99 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
         downloaded("export.csv", b"a,b")
     });
 
+    report.add("a tab opened only for a file closes by itself", {
+        let before = app.state::<Shell>().snapshot().tabs.len();
+        // WebKit does not write over a file, and here nobody picks another name.
+        let _ = std::fs::remove_file(downloads().join("report.pdf"));
+        a3.js("window.open('/report.pdf?again'); 0")?;
+        wait("the file", || {
+            let downloads = serde_json::to_value(app.state::<Shell>().snapshot().downloads);
+            let downloads = downloads.ok()?;
+            let done = downloads.as_array()?.iter().filter(|one| {
+                one["name"].as_str().is_some_and(|n| n.ends_with(".pdf")) && one["status"] == "done"
+            });
+            (done.count() == 2).then_some(())
+        })
+        .and_then(|()| {
+            wait("the tab to close", || {
+                (app.state::<Shell>().snapshot().tabs.len() == before).then_some(())
+            })
+        })
+    });
+    a3.activate()?;
+
     #[cfg(target_os = "macos")]
     report.add("arrow keys only move the cursor", typing(&a3));
     #[cfg(target_os = "macos")]
     report.add("Cmd+K reaches the page, where Odoo uses it", command_k(&a3));
+    report.add(
+        "idle tabs sleep, except the needed ones",
+        sleeping(app, &a2),
+    );
+    report.add("the next start brings the tabs back", restoring(app));
     Ok(())
+}
+
+fn awake(app: &AppHandle) -> Vec<TabId> {
+    let tabs = app.state::<Shell>().snapshot().tabs;
+    let awake = tabs.iter().filter(|tab| !tab.asleep);
+    awake.map(|tab| tab.id).collect()
+}
+
+fn rest_now(app: &AppHandle) {
+    tauri::async_runtime::block_on(shell::rest(app, Duration::ZERO));
+}
+
+fn sleeping(app: &AppHandle, page: &Page) -> Outcome {
+    let shell = app.state::<Shell>();
+    let before = shell.snapshot();
+    let webviews = app.webviews().len();
+    page.js(
+        "{ const field = document.createElement('textarea'); field.className = 'o-mail-Composer-input';
+           field.value = 'half a message'; document.body.append(field); 0 }",
+    )?;
+    rest_now(app);
+    let left = awake(app);
+    if !left.contains(&page.tab) {
+        return Err("a tab with a half-written message went to sleep".into());
+    }
+    // The active one, the one with the message and one of the other instance.
+    same(left.len(), 3)?;
+    wait("the pages to close", || {
+        (app.webviews().len() == webviews - (before.tabs.len() - 3)).then_some(())
+    })?;
+
+    page.js("document.querySelector('.o-mail-Composer-input').remove(); 0")?;
+    rest_now(app);
+    same(awake(app).contains(&page.tab), false)?;
+    page.activate()?;
+    let webview = shell::active_webview(app).ok_or("the tab did not wake")?;
+    let woken = Page {
+        app: app.clone(),
+        tab: page.tab,
+        webview,
+    };
+    woken.ready()?;
+    woken
+        .run("return (await fetch('/whoami')).text()")
+        .and_then(|user| same(user, "user=alice".into()))
+}
+
+fn restoring(app: &AppHandle) -> Outcome {
+    let shell = app.state::<Shell>();
+    let saved = shell.session();
+    for tab in shell.snapshot().tabs {
+        shell::close_tab(app, tab.id).map_err(text)?;
+    }
+    same(shell.snapshot().tabs.len(), 0)?;
+    shell::restore(app, saved.clone()).map_err(text)?;
+    same(shell.session(), saved)?;
+    // The active one and one that receives the messages of the other instance.
+    same(awake(app).len(), 2)?;
+    let webview = shell::active_webview(app).ok_or("no page")?;
+    let tab = shell.snapshot().active.ok_or("no tab")?;
+    let app = app.clone();
+    Page { app, tab, webview }.ready()
 }
 
 #[cfg(target_os = "macos")]
@@ -557,7 +645,7 @@ fn arrangements(app: &AppHandle, page: &Page) -> Outcome {
             tabs_side: side,
             tabs_hidden: hidden,
         };
-        shell::show_home(app, home).map_err(text)?;
+        shell::show(app, if home { View::Instances } else { View::Page }).map_err(text)?;
         shell::set_preferences(app, preferences, revealed).map_err(text)?;
         thread::sleep(Duration::from_millis(400));
         #[cfg(target_os = "macos")]

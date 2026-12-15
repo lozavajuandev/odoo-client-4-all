@@ -36,6 +36,12 @@ svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColo
 .tab > .title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab > .title::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--instance); }
 .tab > .close { width: 20px; height: 20px; margin-right: 5px; padding: 0; line-height: 1; }
+.tab[data-asleep] > .title > span { opacity: .65; }
+.tab[data-asleep] > .title::before { background: none; box-shadow: inset 0 0 0 1.5px var(--instance); }
+.tab[data-dragging] { background: var(--page); color: var(--text); box-shadow: 0 2px 8px rgb(0 0 0 / .2); }
+#saved[data-running] { animation: saving 1.2s ease-in-out infinite alternate; }
+@keyframes saving { to { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { #saved[data-running] { animation: none; color: var(--accent); } }
 /* One color per instance, to tell accounts apart at a glance. */
 [data-instance="0"] { --instance: #c2569f; }
 [data-instance="1"] { --instance: #2f93a8; }
@@ -70,6 +76,10 @@ li > .open::before { content: ""; grid-row: span 2; width: 9px; height: 9px; bor
 li strong, li small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 li strong { font-weight: 550; }
 li small { color: var(--quiet); }
+[hidden] { display: none !important; }
+#downloads strong { flex: 1; padding: 10px 8px; user-select: text; }
+#downloads small { padding: 6px 10px; }
+#downloads p { color: var(--quiet); }
 li > .remove { padding: 6px 10px; color: var(--quiet); }
 li > .remove:hover, li > .remove[data-sure] { color: var(--danger); }
 label { display: block; margin-bottom: 12px; }

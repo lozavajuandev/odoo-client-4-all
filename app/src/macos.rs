@@ -24,7 +24,7 @@ use tauri::{
 };
 use tokio::sync::oneshot;
 
-use crate::shell;
+use crate::shell::{self, View};
 
 type KeyDown = unsafe extern "C-unwind" fn(&NSView, Sel, &NSEvent);
 type DecidePolicy =
@@ -274,22 +274,34 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .item(&item("next-tab", "Next Tab", "Ctrl+Tab")?)
         .item(&item("previous-tab", "Previous Tab", "Ctrl+Shift+Tab")?)
+        .separator()
+        .item(&item("tab-back", "Move Tab Back", "Ctrl+Shift+PageUp")?)
+        .item(&item(
+            "tab-forward",
+            "Move Tab Forward",
+            "Ctrl+Shift+PageDown",
+        )?)
+        .separator()
+        .item(&item("downloads", "Downloads", "Cmd+Alt+L")?)
         .build()?;
     MenuBuilder::new(app)
         .items(&[&program, &file, &edit, &view, &window])
         .build()
 }
 
-pub fn on_menu(app: &AppHandle, id: &str) {
+/// Away from the main thread, because bringing a tab to the front may load it.
+pub fn on_menu(app: &AppHandle, id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || obey(&app, &id));
+}
+
+fn obey(app: &AppHandle, id: &str) {
     use tauri::Manager;
     let shell = app.state::<shell::Shell>();
     let _ = match id {
-        "new-tab" => shell::show_home(app, true),
-        "reopen-tab" => {
-            let app = app.clone();
-            tauri::async_runtime::spawn_blocking(move || shell::reopen_tab(&app));
-            Ok(())
-        }
+        "new-tab" => shell::show(app, View::Instances),
+        "downloads" => shell::show(app, View::Downloads),
+        "reopen-tab" => shell::reopen_tab(app),
         "close-tab" => match shell.active_tab() {
             Some(tab) => shell::close_tab(app, tab),
             None => Ok(()),
@@ -308,12 +320,11 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             };
             shell::set_preferences(app, preferences, false)
         }
-        "next-tab" | "previous-tab" => {
-            let offset = if id == "next-tab" { 1 } else { -1 };
-            match shell.neighbour_tab(offset) {
-                Some(tab) => shell::activate_tab(app, tab),
-                None => Ok(()),
-            }
+        "next-tab" => shell::activate_neighbour(app, 1),
+        "previous-tab" => shell::activate_neighbour(app, -1),
+        "tab-forward" | "tab-back" => {
+            shell::shift_tab(app, if id == "tab-forward" { 1 } else { -1 });
+            Ok(())
         }
         _ => Ok(()),
     };

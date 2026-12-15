@@ -50,7 +50,7 @@ fn answer(mut stream: TcpStream) -> io::Result<()> {
         ),
         "/whoami" => ("Content-Type: text/plain".into(), cookie),
         "/embedded" => ("Content-Type: text/html".into(), EMBEDDED.into()),
-        "/report.pdf" => (
+        "/report.pdf" | "/report.pdf?again" => (
             "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"report.pdf\"".into(),
             "%PDF-1.4\n%%EOF\n".into(),
         ),

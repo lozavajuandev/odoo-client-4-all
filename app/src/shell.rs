@@ -1,17 +1,17 @@
 //! The window and its webviews: one for our interface and one per tab.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 use client_core::{
-    Area, Cover, Decision, Frame, Instance, InstanceId, Preferences, RateLimiter, Tab, TabId, Tabs,
-    arrange, decide, is_openable_externally,
+    Area, Cover, Decision, Frame, Instance, InstanceId, Preferences, RateLimiter, Session, Tab,
+    TabId, Tabs, arrange, decide, is_openable_externally,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewBuilder,
     WebviewUrl, Window, WindowEvent,
@@ -21,32 +21,50 @@ use tauri::{
     },
     window::WindowBuilder,
 };
+use tokio::sync::{Notify, oneshot};
 use url::Url;
 
-use crate::store;
+use crate::{downloads::Downloads, store};
 
 pub const WINDOW: &str = "main";
 pub const UI: &str = "ui";
 /// Elsewhere a page is always above our interface, so it makes room instead.
 const FLOATING: bool = cfg!(target_os = "macos");
 const BRIDGE: &str = include_str!("../../bridge/bridge.js");
+/// Asks a page whether closing it would lose something.
+const BUSY: &str = include_str!("../../bridge/busy.js");
+const SLEEP_AFTER: Duration = Duration::from_secs(15 * 60);
 
 pub struct Shell {
     state: Mutex<State>,
     folder: PathBuf,
+    changed: Notify,
+}
+
+/// What the window shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    /// The active tab, or the instances when there is none.
+    #[default]
+    Page,
+    Instances,
+    Downloads,
 }
 
 #[derive(Default)]
 struct State {
     instances: Vec<Instance>,
     tabs: Tabs,
-    /// The instance list covers the page.
-    home: bool,
+    view: View,
+    downloads: Downloads,
     preferences: Preferences,
     /// Hidden tabs are out because the mouse is on them.
     revealed: bool,
     window_buttons: bool,
     limits: HashMap<TabId, Limits>,
+    /// Tabs that have not shown any page yet.
+    blank: HashSet<TabId>,
 }
 
 struct Limits {
@@ -65,17 +83,12 @@ pub struct Snapshot {
     pub instances: Vec<Instance>,
     pub tabs: Vec<Tab>,
     pub active: Option<TabId>,
-    pub home: bool,
+    pub view: View,
+    pub downloads: Downloads,
     pub preferences: Preferences,
     pub revealed: bool,
     /// The window buttons of macOS sit on top of our interface.
     pub window_buttons: bool,
-}
-
-#[derive(Clone, Serialize)]
-struct Downloaded {
-    url: Url,
-    success: bool,
 }
 
 impl Shell {
@@ -89,7 +102,11 @@ impl Shell {
             instances: state.instances.clone(),
             tabs: state.tabs.list().to_vec(),
             active: state.tabs.active(),
-            home: state.home || state.tabs.active().is_none(),
+            view: match state.view {
+                View::Page if state.tabs.active().is_none() => View::Instances,
+                view => view,
+            },
+            downloads: state.downloads.clone(),
             preferences: state.preferences,
             revealed: state.revealed,
             window_buttons: state.window_buttons,
@@ -98,6 +115,23 @@ impl Shell {
 
     fn save_instances(&self, state: &State) -> std::io::Result<()> {
         store::save(&self.folder.join("instances.json"), &state.instances)
+    }
+
+    pub fn session(&self) -> Session {
+        self.lock().tabs.session()
+    }
+
+    /// The addresses may contain access tokens, like a browser's own history.
+    pub fn save_session(&self) {
+        // The self-test shares the folder with the app of whoever runs it.
+        if cfg!(not(feature = "selftest")) {
+            let _ = store::save(&self.folder.join("session.json"), &self.session());
+        }
+    }
+
+    /// The file of a finished download.
+    pub fn downloaded_file(&self, id: u32) -> Option<PathBuf> {
+        self.lock().downloads.file(id)
     }
 
     pub fn instance(&self, id: InstanceId) -> Option<Instance> {
@@ -133,15 +167,10 @@ impl Shell {
     pub fn active_tab(&self) -> Option<TabId> {
         self.lock().tabs.active()
     }
-
-    #[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
-    pub fn neighbour_tab(&self, offset: isize) -> Option<TabId> {
-        self.lock().tabs.neighbour(offset)
-    }
 }
 
 fn tab_label(tab: &Tab) -> String {
-    format!("tab-{}-{}", tab.instance, tab.id)
+    format!("tab-{}-{}-{}", tab.instance, tab.id, tab.page)
 }
 
 pub fn start(app: &AppHandle) -> tauri::Result<()> {
@@ -159,9 +188,12 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
             ..State::default()
         }),
         folder,
+        changed: Notify::new(),
     });
 
     tauri::async_runtime::spawn(forget_orphans(app.clone()));
+    tauri::async_runtime::spawn(keep_session(app.clone()));
+    tauri::async_runtime::spawn(rest_idle_tabs(app.clone()));
 
     // On macOS the content reaches the top edge and the tabs share the title bar.
     let configs = &app.config().app.windows;
@@ -186,10 +218,101 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
             event,
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
         ) {
-            let _ = layout(&handle);
+            let _ = place_all(&handle);
         }
     });
+    layout(app)?;
+
+    #[cfg(not(feature = "selftest"))]
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let file = app.state::<Shell>().folder.join("session.json");
+            restore(&app, store::load(&file).unwrap_or_default())
+        });
+    }
+    Ok(())
+}
+
+/// Brings back the tabs of an earlier run. Only the active one loads, plus one
+/// for each other instance so that its messages arrive.
+pub fn restore(app: &AppHandle, session: Session) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    {
+        let mut state = shell.lock();
+        let State {
+            tabs, instances, ..
+        } = &mut *state;
+        tabs.restore(session, instances);
+    }
+    show_active(app)?;
+    let unattended = shell.lock().tabs.unattended();
+    for tab in unattended {
+        wake(app, tab)?;
+    }
     layout(app)
+}
+
+/// Writes the session a moment after it changes, not on every change.
+async fn keep_session(app: AppHandle) {
+    let shell = app.state::<Shell>();
+    let mut saved = None;
+    loop {
+        shell.changed.notified().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let session = shell.session();
+        if saved.as_ref() != Some(&session) {
+            shell.save_session();
+            saved = Some(session);
+        }
+    }
+}
+
+async fn rest_idle_tabs(app: AppHandle) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        rest(&app, SLEEP_AFTER).await;
+    }
+}
+
+/// Closes the pages nobody has looked at for `limit`. Their tabs stay.
+pub async fn rest(app: &AppHandle, limit: Duration) {
+    let shell = app.state::<Shell>();
+    let idle = shell.lock().tabs.idle(Instant::now(), limit);
+    for id in idle {
+        let webview = {
+            let state = shell.lock();
+            if state.downloads.is_running(id) {
+                continue;
+            }
+            let tab = state.tabs.get(id);
+            tab.and_then(|tab| app.get_webview(&tab_label(tab)))
+        };
+        let Some(webview) = webview else { continue };
+        if is_busy(&webview).await {
+            continue;
+        }
+        // Odoo changes the address without loading a page.
+        update_tab(app, id, None, webview.url().ok());
+        if shell.lock().tabs.sleep(id).is_some() {
+            let _ = webview.close();
+            changed(app);
+        }
+    }
+}
+
+/// A page that does not answer counts as busy.
+async fn is_busy(webview: &Webview) -> bool {
+    let (sender, receiver) = oneshot::channel();
+    let sender = Mutex::new(Some(sender));
+    let asked = webview.eval_with_callback(BUSY, move |answer| {
+        let sender = sender.lock().ok().and_then(|mut sender| sender.take());
+        if let Some(sender) = sender {
+            let _ = sender.send(answer);
+        }
+    });
+    let answer = tokio::time::timeout(Duration::from_secs(5), receiver).await;
+    asked.is_err() || !matches!(answer, Ok(Ok(answer)) if answer == "false")
 }
 
 /// Lets the pages of one instance, in their own tabs, call the bridge commands.
@@ -300,34 +423,66 @@ pub fn open_tab(app: &AppHandle, instance: InstanceId, url: Url) -> tauri::Resul
     };
     let tab = {
         let mut state = shell.lock();
-        state.home = false;
-        let id = state.tabs.open(instance.id, url.clone());
+        state.view = View::Page;
+        let id = state.tabs.open(instance.id, url);
+        state.blank.insert(id);
         state.tabs.get(id).cloned()
     };
     let Some(tab) = tab else { return Ok(None) };
-
-    let window = window(app)?;
-    let (_, area) = areas(&window, &shell.snapshot())?;
-    let builder = tab_webview(app, &instance, &tab)?;
-    let added = window.add_child(
-        builder,
-        LogicalPosition::new(area.x, area.y),
-        LogicalSize::new(area.width, area.height),
-    );
-    match added {
-        #[cfg(target_os = "macos")]
-        Ok(webview) => webview.with_webview(|platform| crate::macos::send_to_back(&platform))?,
-        #[cfg(not(target_os = "macos"))]
-        Ok(_) => {}
-        Err(error) => {
-            shell.lock().tabs.close(tab.id);
-            changed(app);
-            return Err(error);
-        }
+    if let Err(error) = add_page(app, &instance, &tab) {
+        shell.lock().tabs.close(tab.id);
+        changed(app);
+        return Err(error);
     }
     layout(app)?;
-    focus(app)?;
     Ok(Some(tab.id))
+}
+
+/// Loads the page of a sleeping tab. Not for the main thread either.
+fn wake(app: &AppHandle, id: TabId) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    let woken = {
+        let mut state = shell.lock();
+        if !state.tabs.wake(id) {
+            return Ok(());
+        }
+        let tab = state.tabs.get(id).cloned();
+        tab.and_then(|tab| {
+            let instance = state.instances.iter().find(|i| i.id == tab.instance)?;
+            Some((instance.clone(), tab))
+        })
+    };
+    let Some((instance, tab)) = woken else {
+        return Ok(());
+    };
+    add_page(app, &instance, &tab)
+}
+
+fn add_page(app: &AppHandle, instance: &Instance, tab: &Tab) -> tauri::Result<()> {
+    let window = window(app)?;
+    let snapshot = app.state::<Shell>().snapshot();
+    let (_, area) = areas(&window, &snapshot)?;
+    // A tab that wakes in the background must not flash over the active one.
+    let in_front = snapshot.active == Some(tab.id);
+    let x = if in_front { area.x } else { -area.width };
+    let webview = window.add_child(
+        tab_webview(app, instance, tab)?,
+        LogicalPosition::new(x, area.y),
+        LogicalSize::new(area.width, area.height),
+    )?;
+    #[cfg(target_os = "macos")]
+    webview.with_webview(|platform| crate::macos::send_to_back(&platform))?;
+    let _ = webview;
+    Ok(())
+}
+
+/// Loads the active tab if it was asleep and puts everything in place.
+fn show_active(app: &AppHandle) -> tauri::Result<()> {
+    let active = app.state::<Shell>().lock().tabs.active();
+    if let Some(active) = active {
+        wake(app, active)?;
+    }
+    layout(app)
 }
 
 fn tab_webview(
@@ -371,6 +526,7 @@ fn tab_webview(
     let owner = instance.clone();
     let builder = builder.on_page_load(move |webview, payload| {
         if payload.event() == PageLoadEvent::Started {
+            webview.state::<Shell>().lock().blank.remove(&id);
             arrived(&webview, &owner, id, payload.url());
         }
     });
@@ -395,18 +551,8 @@ fn tab_webview(
             let url = webview.url().ok();
             update_tab(webview.app_handle(), id, Some(title), url);
         })
-        .on_download(|webview, event| {
-            match event {
-                #[cfg(feature = "selftest")]
-                DownloadEvent::Requested { destination, .. } => {
-                    crate::selftest::redirect_download(destination);
-                }
-                DownloadEvent::Finished { url, success, .. } => {
-                    let payload = Downloaded { url, success };
-                    let _ = webview.emit_to(UI, "downloaded", payload);
-                }
-                _ => {}
-            }
+        .on_download(move |webview, event| {
+            download(webview.app_handle(), id, event);
             true
         })
         .on_permission_request(|_, kind| match kind {
@@ -423,6 +569,30 @@ fn tab_webview(
             }
             _ => PermissionResponse::Deny,
         }))
+}
+
+fn download(app: &AppHandle, tab: TabId, event: DownloadEvent<'_>) {
+    let shell = app.state::<Shell>();
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            #[cfg(feature = "selftest")]
+            crate::selftest::redirect_download(destination);
+            shell.lock().downloads.start(tab, url, destination);
+        }
+        DownloadEvent::Finished { url, path, success } => {
+            let mut state = shell.lock();
+            state.downloads.finish(tab, &url, path, success);
+            // The tab was only opened for the file, so nothing is left in it.
+            let spent = state.blank.contains(&tab) && !state.downloads.is_running(tab);
+            drop(state);
+            if spent {
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || close_tab(&app, tab));
+            }
+        }
+        _ => {}
+    }
+    changed(app);
 }
 
 /// Engines that do not tell frames apart are treated as embedded; `arrived`
@@ -485,6 +655,8 @@ pub fn open_externally(app: &AppHandle, url: &Url) {
     }
 }
 
+/// This and everything below that can bring a tab to the front may load a page,
+/// so none of it is for the main thread.
 pub fn activate_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
     {
         let shell = app.state::<Shell>();
@@ -492,10 +664,33 @@ pub fn activate_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
         if !state.tabs.activate(id) {
             return Ok(());
         }
-        state.home = false;
+        state.view = View::Page;
     }
-    layout(app)?;
-    focus(app)
+    show_active(app)
+}
+
+#[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
+pub fn activate_neighbour(app: &AppHandle, offset: isize) -> tauri::Result<()> {
+    {
+        let shell = app.state::<Shell>();
+        let mut state = shell.lock();
+        if let Some(id) = state.tabs.neighbour(offset) {
+            state.tabs.activate(id);
+            state.view = View::Page;
+        }
+    }
+    show_active(app)
+}
+
+pub fn move_tab(app: &AppHandle, id: TabId, position: usize) {
+    app.state::<Shell>().lock().tabs.move_to(id, position);
+    changed(app);
+}
+
+#[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
+pub fn shift_tab(app: &AppHandle, offset: isize) {
+    app.state::<Shell>().lock().tabs.shift_active(offset);
+    changed(app);
 }
 
 pub fn close_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
@@ -503,13 +698,14 @@ pub fn close_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
         let shell = app.state::<Shell>();
         let mut state = shell.lock();
         state.limits.remove(&id);
+        state.blank.remove(&id);
+        state.downloads.abandon(id);
         state.tabs.close(id)
     };
     if let Some(webview) = closed.and_then(|tab| app.get_webview(&tab_label(&tab))) {
         webview.close()?;
     }
-    layout(app)?;
-    focus(app)
+    show_active(app)
 }
 
 #[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
@@ -521,10 +717,9 @@ pub fn reopen_tab(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn show_home(app: &AppHandle, visible: bool) -> tauri::Result<()> {
-    app.state::<Shell>().lock().home = visible;
-    layout(app)?;
-    focus(app)
+pub fn show(app: &AppHandle, view: View) -> tauri::Result<()> {
+    app.state::<Shell>().lock().view = view;
+    layout(app)
 }
 
 /// `revealed` says whether the mouse is on the tabs, which keeps them out.
@@ -540,7 +735,7 @@ pub fn set_preferences(
         state.revealed = revealed && preferences.tabs_hidden;
     }
     store::save(&shell.folder.join("preferences.json"), &preferences)?;
-    layout(app)
+    place_all(app)
 }
 
 pub fn reveal_tabs(app: &AppHandle, visible: bool) -> tauri::Result<()> {
@@ -553,7 +748,7 @@ pub fn reveal_tabs(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         }
         state.revealed = revealed;
     }
-    layout(app)
+    place_all(app)
 }
 
 pub fn active_webview(app: &AppHandle) -> Option<Webview> {
@@ -570,12 +765,12 @@ fn window(app: &AppHandle) -> tauri::Result<Window> {
 /// Our interface and the page, in that order.
 pub fn areas(window: &Window, snapshot: &Snapshot) -> tauri::Result<(Area, Area)> {
     let size: LogicalSize<f64> = window.inner_size()?.to_logical(window.scale_factor()?);
-    let cover = if snapshot.home {
-        Cover::Home
-    } else {
+    let cover = if snapshot.view == View::Page {
         Cover::Page {
             revealed: snapshot.revealed,
         }
+    } else {
+        Cover::Full
     };
     Ok(arrange(
         (size.width, size.height),
@@ -595,16 +790,41 @@ fn place(webview: &Webview, area: Area) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Puts our interface and the active tab in place and hides the other tabs.
+/// Puts everything in place and gives the keyboard to whatever is in front.
 fn layout(app: &AppHandle) -> tauri::Result<()> {
+    place_all(app)?;
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let front = match handle.state::<Shell>().snapshot().view {
+            View::Page => active_webview(&handle),
+            _ => handle.get_webview(UI),
+        };
+        if let Some(webview) = front {
+            let _ = webview.set_focus();
+        }
+    })
+}
+
+/// Runs on the main thread, one at a time, so that the last change wins.
+fn place_all(app: &AppHandle) -> tauri::Result<()> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = place_now(&handle);
+        changed(&handle);
+    })
+}
+
+/// Puts our interface and the active tab in place and hides the other tabs.
+fn place_now(app: &AppHandle) -> tauri::Result<()> {
     let window = window(app)?;
     let shell = app.state::<Shell>();
     let snapshot = shell.snapshot();
     let (interface, page) = areas(&window, &snapshot)?;
+    let page_in_front = snapshot.view == View::Page;
 
     #[cfg(target_os = "macos")]
     {
-        let visible = snapshot.home || snapshot.revealed || !snapshot.preferences.tabs_hidden;
+        let visible = !page_in_front || snapshot.revealed || !snapshot.preferences.tabs_hidden;
         crate::macos::show_window_buttons(&window, visible)?;
         shell.lock().window_buttons = visible && !window.is_fullscreen()?;
     }
@@ -615,27 +835,18 @@ fn layout(app: &AppHandle) -> tauri::Result<()> {
         let Some(webview) = app.get_webview(&tab_label(tab)) else {
             continue;
         };
-        if Some(tab.id) == snapshot.active && !snapshot.home {
+        if Some(tab.id) == snapshot.active && page_in_front {
             place(&webview, page)?;
             webview.show()?;
         } else {
             webview.hide()?;
         }
     }
-    changed(app);
     Ok(())
 }
 
-/// Gives the keyboard to whatever is in front.
-fn focus(app: &AppHandle) -> tauri::Result<()> {
-    let front = if app.state::<Shell>().snapshot().home {
-        app.get_webview(UI)
-    } else {
-        active_webview(app)
-    };
-    front.map_or(Ok(()), |webview| webview.set_focus())
-}
-
 fn changed(app: &AppHandle) {
-    let _ = app.emit_to(UI, "state", app.state::<Shell>().snapshot());
+    let shell = app.state::<Shell>();
+    shell.changed.notify_one();
+    let _ = app.emit_to(UI, "state", shell.snapshot());
 }

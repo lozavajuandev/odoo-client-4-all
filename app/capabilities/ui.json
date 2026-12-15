@@ -14,7 +14,9 @@
     "allow-ui-open-tab",
     "allow-ui-activate-tab",
     "allow-ui-close-tab",
-    "allow-ui-show-home",
+    "allow-ui-move-tab",
+    "allow-ui-show",
+    "allow-ui-show-download",
     "allow-ui-set-preferences",
     "allow-ui-reveal-tabs"
   ]

@@ -18,7 +18,12 @@ nobody has used them day to day.
 - Keeps each account in its own browsing profile: sign in to one server as two
   people at the same time, and nothing is shared.
 - Puts the tabs on top or on the left, and hides them until the mouse touches the
-  edge of the window.
+  edge of the window. Drag a tab to move it.
+- Opens with the tabs you had, and loads each one when you look at it.
+- Puts a tab to sleep after 15 minutes out of sight, to free its memory. Tabs with
+  unsaved changes, a half-written message, a call or a point of sale stay awake,
+  and so does one tab per account to receive messages.
+- Lists the files you save and shows them in their folder.
 - Turns Odoo's chat notifications into system notifications.
 - Sends links that leave your Odoo to your browser.
 
@@ -33,6 +38,8 @@ update. It runs against Odoo 18, 19 and 20.
   available only to the address of that instance.
 - The app never reads or stores your password. Cookies stay in the profile of
   each account, and removing the account deletes them.
+- The addresses and titles of your open tabs are saved on your disk, in a file
+  that only your user can read.
 - Plain `http://` is refused, except for `localhost`. Certificate errors cannot
   be skipped.
 - No telemetry.
@@ -58,7 +65,8 @@ cargo run
 
 Shortcuts on macOS: `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
 `Ctrl+Tab` next, `Cmd+R` reload, `Cmd+Shift+S` hide or show the tabs,
-`Cmd+Shift+E` move them to the left or to the top.
+`Cmd+Shift+E` move them to the left or to the top, `Ctrl+Shift+PageUp` and
+`Ctrl+Shift+PageDown` move the tab, `Cmd+Alt+L` downloads.
 
 | Folder | Contents |
 | --- | --- |
