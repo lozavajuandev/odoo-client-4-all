@@ -1,10 +1,24 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "odoo-client-4-all",
-  "identifier": "io.github.lozavajuandev.odoo-client-4-all",
+  "productName": "Ohdoo",
+  "mainBinaryName": "ohdoo",
+  "identifier": "io.github.lozavajuandev.ohdoo",
   "build": { "frontendDist": "../ui" },
   "app": {
-    "windows": [],
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Ohdoo",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 640,
+        "minHeight": 400,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 14, "y": 20 }
+      }
+    ],
     "withGlobalTauri": false,
     "security": {
       "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost",

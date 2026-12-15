@@ -1,7 +1,7 @@
 //! Phase 0 evidence. Opens the real app with two instances and five tabs,
 //! drives it, prints one line per check and exits with 1 if any fails.
 //!
-//! `cargo run -p client-app --features selftest`
+//! `cargo run -p ohdoo --features selftest`
 //!
 //! With `SELFTEST_ODOO=http://localhost:8069,database` it also checks a real,
 //! disposable Odoo that has the Contacts and Discuss apps and the users
@@ -308,6 +308,10 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
     let b2 = Page::open(app, second, &format!("{home}/"))?;
     let a3 = Page::open(app, first, &format!("{home}/"))?;
 
+    report.add("tabs and page fit in the window in every arrangement", {
+        arrangements(app, &a3)
+    });
+
     let who = "return (await fetch('/whoami')).text()";
     report.add("tabs of one instance share the session", {
         a2.run(who).and_then(|user| same(user, "user=alice".into()))
@@ -527,4 +531,86 @@ fn press_enter() -> Outcome {
         .status()
         .map_err(|error| format!("{}: {error}", command.0))?;
     same(status.success(), true)
+}
+
+/// Compares where the webviews are with what `layout.rs` says, and saves a
+/// picture of each arrangement when `SELFTEST_PICTURES` names a folder.
+fn arrangements(app: &AppHandle, page: &Page) -> Outcome {
+    use client_core::{Preferences, TabsSide};
+
+    let before = app.state::<Shell>().snapshot().preferences;
+    let window = app.get_window(shell::WINDOW).ok_or("no window")?;
+    let ui = app.get_webview(shell::UI).ok_or("no interface")?;
+    let pictures = std::env::var_os("SELFTEST_PICTURES").map(PathBuf::from);
+    let mut outcome = Ok(());
+    for (name, side, hidden, revealed, home) in [
+        ("top", TabsSide::Top, false, false, false),
+        ("left", TabsSide::Left, false, false, false),
+        ("left-hidden", TabsSide::Left, true, false, false),
+        ("left-revealed", TabsSide::Left, true, true, false),
+        ("top-hidden", TabsSide::Top, true, false, false),
+        ("top-revealed", TabsSide::Top, true, true, false),
+        ("home-top", TabsSide::Top, false, false, true),
+        ("home-left", TabsSide::Left, false, false, true),
+    ] {
+        let preferences = Preferences {
+            tabs_side: side,
+            tabs_hidden: hidden,
+        };
+        shell::show_home(app, home).map_err(text)?;
+        shell::set_preferences(app, preferences, revealed).map_err(text)?;
+        thread::sleep(Duration::from_millis(400));
+        #[cfg(target_os = "macos")]
+        if let Some(folder) = &pictures {
+            let file = folder.join(format!("{name}.png"));
+            thread::sleep(Duration::from_millis(600));
+            window
+                .run_on_main_thread(move || {
+                    crate::macos::picture(&file);
+                })
+                .map_err(text)?;
+        }
+        let _ = &pictures;
+
+        let (ui_area, page_area) =
+            shell::areas(&window, &app.state::<Shell>().snapshot()).map_err(text)?;
+        let mut expected = vec![(&ui, ui_area)];
+        if !home {
+            expected.push((&page.webview, page_area));
+        }
+        let scale = window.scale_factor().map_err(text)?;
+        for (webview, area) in expected {
+            let bounds = webview.bounds().map_err(text)?;
+            let position = bounds.position.to_logical::<f64>(scale);
+            let size = bounds.size.to_logical::<f64>(scale);
+            let off = [
+                position.x - area.x,
+                position.y - area.y,
+                size.width - area.width,
+                size.height - area.height,
+            ];
+            if off.iter().any(|distance| distance.abs() > 1.0) {
+                outcome = Err(format!("{name}, {}: off by {off:?}", webview.label()));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let (sender, receiver) = mpsc::channel();
+                webview
+                    .with_webview(move |platform| {
+                        let _ = sender.send(crate::macos::covered_top(&platform));
+                    })
+                    .map_err(text)?;
+                let covered = receiver.recv_timeout(PATIENCE).map_err(text)?;
+                if covered != 0.0 {
+                    outcome = Err(format!(
+                        "{name}, {}: the title bar covers {covered}px",
+                        webview.label()
+                    ));
+                }
+            }
+        }
+    }
+    shell::set_preferences(app, before, false).map_err(text)?;
+    page.activate()?;
+    outcome
 }

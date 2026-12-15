@@ -9,6 +9,8 @@ fn main() {
         "ui_activate_tab",
         "ui_close_tab",
         "ui_show_home",
+        "ui_set_preferences",
+        "ui_reveal_tabs",
         "bridge_notify",
         "bridge_open",
         "bridge_print",

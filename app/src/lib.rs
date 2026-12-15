@@ -25,6 +25,8 @@ pub fn run() {
             commands::ui_activate_tab,
             commands::ui_close_tab,
             commands::ui_show_home,
+            commands::ui_set_preferences,
+            commands::ui_reveal_tabs,
             bridge::bridge_notify,
             bridge::bridge_open,
             bridge::bridge_print,

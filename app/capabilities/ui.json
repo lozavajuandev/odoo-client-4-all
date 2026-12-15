@@ -6,12 +6,16 @@
   ],
   "permissions": [
     "core:event:allow-listen",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
     "allow-ui-state",
     "allow-ui-add-instance",
     "allow-ui-remove-instance",
     "allow-ui-open-tab",
     "allow-ui-activate-tab",
     "allow-ui-close-tab",
-    "allow-ui-show-home"
+    "allow-ui-show-home",
+    "allow-ui-set-preferences",
+    "allow-ui-reveal-tabs"
   ]
 }

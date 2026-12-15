@@ -6,8 +6,10 @@ set -eu
 cd "$(dirname "$0")/.."
 
 (cd app && npx --yes @tauri-apps/cli@2.13.1 build --debug --bundles app --features selftest)
-app=target/debug/bundle/macos/odoo-client-4-all.app
+app=target/debug/bundle/macos/Ohdoo.app
 out=$(mktemp)
+pictures=$PWD/target/pictures
+mkdir -p "$pictures"
 
 run() {
     : >"$out"
@@ -21,7 +23,7 @@ run() {
     cat "$out"
 }
 
-run
+run --env "SELFTEST_PICTURES=$pictures"
 grep -q ' 0 failed, ' "$out" || exit 1
 
 echo "--- without the corrections ---"

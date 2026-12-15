@@ -4,14 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width">
   <meta name="color-scheme" content="light dark">
-  <title>odoo-client-4-all</title>
+  <title>Ohdoo</title>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="main.js"></script>
 </head>
 <body>
-  <header>
+  <header data-tauri-drag-region>
+    <div id="buttons" data-tauri-drag-region>
+      <button id="side" type="button">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2.5"/><path class="left" d="M6 2.5v11"/><path class="top" d="M1.5 6h13"/></svg>
+      </button>
+      <button id="hide" type="button">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/><path class="slash" d="M2.5 13.5l11-11"/></svg>
+      </button>
+    </div>
     <div id="tabs" role="tablist"></div>
-    <button id="new" type="button">+</button>
+    <button id="new" type="button"><span aria-hidden="true">+</span> <span data-text="newTab"></span></button>
   </header>
   <main id="home">
     <h1 data-text="instances"></h1>

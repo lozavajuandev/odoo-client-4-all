@@ -2,7 +2,7 @@
 //! `ui` webview only. They are async because creating a webview from the main
 //! thread deadlocks on Windows.
 
-use client_core::{Instance, InstanceId, TabId, parse_address};
+use client_core::{Instance, InstanceId, Preferences, TabId, parse_address};
 use tauri::{AppHandle, Manager};
 
 use crate::shell::{self, Shell, Snapshot};
@@ -63,4 +63,15 @@ pub async fn ui_close_tab(app: AppHandle, tab: TabId) -> Reply {
 #[tauri::command]
 pub async fn ui_show_home(app: AppHandle, visible: bool) -> Reply {
     shell::show_home(&app, visible).map_err(text)
+}
+
+#[tauri::command]
+pub async fn ui_set_preferences(app: AppHandle, preferences: Preferences) -> Reply {
+    // Called from the tabs, so the mouse is on them.
+    shell::set_preferences(&app, preferences, true).map_err(text)
+}
+
+#[tauri::command]
+pub async fn ui_reveal_tabs(app: AppHandle, visible: bool) -> Reply {
+    shell::reveal_tabs(&app, visible).map_err(text)
 }

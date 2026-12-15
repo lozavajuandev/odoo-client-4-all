@@ -48,17 +48,25 @@ jobs:
       - name: Self-test (Linux)
         if: runner.os == 'Linux'
         run: |
-          cargo build -p client-app --features selftest --locked
+          cargo build -p ohdoo --features selftest --locked
           xvfb-run --auto-servernum dbus-run-session -- \
-            sh -c 'openbox & sleep 3; timeout 300 target/debug/client-app'
+            sh -c 'openbox & sleep 3; timeout 300 target/debug/ohdoo'
 
       - name: Self-test (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cargo build -p client-app --features selftest --locked
-          timeout 300 target/debug/client-app.exe
+          cargo build -p ohdoo --features selftest --locked
+          timeout 300 target/debug/ohdoo.exe
 
       - name: Self-test (macOS)
         if: runner.os == 'macOS'
         run: dev/selftest-macos.sh
+
+      - name: Pictures of the window (macOS)
+        if: always() && runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: target/pictures
+          retention-days: 14

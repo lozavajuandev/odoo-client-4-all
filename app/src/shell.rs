@@ -8,8 +8,8 @@ use std::{
 };
 
 use client_core::{
-    Decision, Frame, Instance, InstanceId, RateLimiter, Tab, TabId, Tabs, decide,
-    is_openable_externally,
+    Area, Cover, Decision, Frame, Instance, InstanceId, Preferences, RateLimiter, Tab, TabId, Tabs,
+    arrange, decide, is_openable_externally,
 };
 use serde::Serialize;
 use tauri::{
@@ -27,12 +27,13 @@ use crate::store;
 
 pub const WINDOW: &str = "main";
 pub const UI: &str = "ui";
-const STRIP_HEIGHT: f64 = 40.0;
+/// Elsewhere a page is always above our interface, so it makes room instead.
+const FLOATING: bool = cfg!(target_os = "macos");
 const BRIDGE: &str = include_str!("../../bridge/bridge.js");
 
 pub struct Shell {
     state: Mutex<State>,
-    file: PathBuf,
+    folder: PathBuf,
 }
 
 #[derive(Default)]
@@ -41,6 +42,10 @@ struct State {
     tabs: Tabs,
     /// The instance list covers the page.
     home: bool,
+    preferences: Preferences,
+    /// Hidden tabs are out because the mouse is on them.
+    revealed: bool,
+    window_buttons: bool,
     limits: HashMap<TabId, Limits>,
 }
 
@@ -61,6 +66,10 @@ pub struct Snapshot {
     pub tabs: Vec<Tab>,
     pub active: Option<TabId>,
     pub home: bool,
+    pub preferences: Preferences,
+    pub revealed: bool,
+    /// The window buttons of macOS sit on top of our interface.
+    pub window_buttons: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -81,7 +90,14 @@ impl Shell {
             tabs: state.tabs.list().to_vec(),
             active: state.tabs.active(),
             home: state.home || state.tabs.active().is_none(),
+            preferences: state.preferences,
+            revealed: state.revealed,
+            window_buttons: state.window_buttons,
         }
+    }
+
+    fn save_instances(&self, state: &State) -> std::io::Result<()> {
+        store::save(&self.folder.join("instances.json"), &state.instances)
     }
 
     pub fn instance(&self, id: InstanceId) -> Option<Instance> {
@@ -129,30 +145,34 @@ fn tab_label(tab: &Tab) -> String {
 }
 
 pub fn start(app: &AppHandle) -> tauri::Result<()> {
-    let file = app.path().app_config_dir()?.join("instances.json");
-    let instances = store::load(&file)?;
+    let folder = app.path().app_config_dir()?;
+    let instances: Vec<Instance> = store::load(&folder.join("instances.json"))?;
+    // Damaged preferences are not worth refusing to start.
+    let preferences = store::load(&folder.join("preferences.json")).unwrap_or_default();
     for instance in &instances {
         grant_bridge(app, instance)?;
     }
     app.manage(Shell {
         state: Mutex::new(State {
             instances,
+            preferences,
             ..State::default()
         }),
-        file,
+        folder,
     });
 
     tauri::async_runtime::spawn(forget_orphans(app.clone()));
 
-    let window = WindowBuilder::new(app, WINDOW)
-        .title("odoo-client-4-all")
-        .inner_size(1280.0, 800.0)
-        .min_inner_size(640.0, 400.0)
-        .build()?;
+    // On macOS the content reaches the top edge and the tabs share the title bar.
+    let configs = &app.config().app.windows;
+    let config = configs.first().ok_or(tauri::Error::WindowNotFound)?;
+    let window = WindowBuilder::from_config(app, config)?.build()?;
     let ui = window.add_child(
-        WebviewBuilder::new(UI, WebviewUrl::App("index.html".into())).on_navigation(|url| {
-            url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
-        }),
+        WebviewBuilder::new(UI, WebviewUrl::App("index.html".into()))
+            .accept_first_mouse(true)
+            .on_navigation(|url| {
+                url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+            }),
         LogicalPosition::new(0.0, 0.0),
         LogicalSize::new(1280.0, 800.0),
     )?;
@@ -190,7 +210,7 @@ pub fn add_instance(app: &AppHandle, instance: Instance) -> tauri::Result<()> {
     let shell = app.state::<Shell>();
     let mut state = shell.lock();
     state.instances.push(instance);
-    store::save(&shell.file, &state.instances)?;
+    shell.save_instances(&state)?;
     drop(state);
     changed(app);
     Ok(())
@@ -212,7 +232,7 @@ pub async fn remove_instance(app: &AppHandle, id: InstanceId) -> tauri::Result<(
     {
         let mut state = shell.lock();
         state.instances.retain(|instance| instance.id != id);
-        store::save(&shell.file, &state.instances)?;
+        shell.save_instances(&state)?;
     }
     changed(app);
     // Odoo's service worker can keep the profile in use long after its tabs are
@@ -287,14 +307,26 @@ pub fn open_tab(app: &AppHandle, instance: InstanceId, url: Url) -> tauri::Resul
     let Some(tab) = tab else { return Ok(None) };
 
     let window = window(app)?;
-    let area = page_area(&window)?;
+    let (_, area) = areas(&window, &shell.snapshot())?;
     let builder = tab_webview(app, &instance, &tab)?;
-    if let Err(error) = window.add_child(builder, area.position, area.size) {
-        shell.lock().tabs.close(tab.id);
-        changed(app);
-        return Err(error);
+    let added = window.add_child(
+        builder,
+        LogicalPosition::new(area.x, area.y),
+        LogicalSize::new(area.width, area.height),
+    );
+    match added {
+        #[cfg(target_os = "macos")]
+        Ok(webview) => webview.with_webview(|platform| crate::macos::send_to_back(&platform))?,
+        #[cfg(not(target_os = "macos"))]
+        Ok(_) => {}
+        Err(error) => {
+            shell.lock().tabs.close(tab.id);
+            changed(app);
+            return Err(error);
+        }
     }
     layout(app)?;
+    focus(app)?;
     Ok(Some(tab.id))
 }
 
@@ -314,7 +346,7 @@ fn tab_webview(
     #[cfg(target_os = "macos")]
     let builder = builder.user_agent(concat!(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 ",
-        "(KHTML, like Gecko) Version/17.0 Safari/605.1.15 OdooClient4All/",
+        "(KHTML, like Gecko) Version/17.0 Safari/605.1.15 Ohdoo/",
         env!("CARGO_PKG_VERSION"),
     ));
 
@@ -462,7 +494,8 @@ pub fn activate_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
         }
         state.home = false;
     }
-    layout(app)
+    layout(app)?;
+    focus(app)
 }
 
 pub fn close_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
@@ -475,7 +508,8 @@ pub fn close_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
     if let Some(webview) = closed.and_then(|tab| app.get_webview(&tab_label(&tab))) {
         webview.close()?;
     }
-    layout(app)
+    layout(app)?;
+    focus(app)
 }
 
 #[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
@@ -489,6 +523,36 @@ pub fn reopen_tab(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn show_home(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     app.state::<Shell>().lock().home = visible;
+    layout(app)?;
+    focus(app)
+}
+
+/// `revealed` says whether the mouse is on the tabs, which keeps them out.
+pub fn set_preferences(
+    app: &AppHandle,
+    preferences: Preferences,
+    revealed: bool,
+) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    {
+        let mut state = shell.lock();
+        state.preferences = preferences;
+        state.revealed = revealed && preferences.tabs_hidden;
+    }
+    store::save(&shell.folder.join("preferences.json"), &preferences)?;
+    layout(app)
+}
+
+pub fn reveal_tabs(app: &AppHandle, visible: bool) -> tauri::Result<()> {
+    {
+        let shell = app.state::<Shell>();
+        let mut state = shell.lock();
+        let revealed = visible && state.preferences.tabs_hidden;
+        if state.revealed == revealed {
+            return Ok(());
+        }
+        state.revealed = revealed;
+    }
     layout(app)
 }
 
@@ -503,57 +567,73 @@ fn window(app: &AppHandle) -> tauri::Result<Window> {
     app.get_window(WINDOW).ok_or(tauri::Error::WindowNotFound)
 }
 
-struct Area {
-    position: LogicalPosition<f64>,
-    size: LogicalSize<f64>,
-}
-
-fn page_area(window: &Window) -> tauri::Result<Area> {
+/// Our interface and the page, in that order.
+pub fn areas(window: &Window, snapshot: &Snapshot) -> tauri::Result<(Area, Area)> {
     let size: LogicalSize<f64> = window.inner_size()?.to_logical(window.scale_factor()?);
-    Ok(Area {
-        position: LogicalPosition::new(0.0, STRIP_HEIGHT),
-        size: LogicalSize::new(size.width, (size.height - STRIP_HEIGHT).max(0.0)),
-    })
+    let cover = if snapshot.home {
+        Cover::Home
+    } else {
+        Cover::Page {
+            revealed: snapshot.revealed,
+        }
+    };
+    Ok(arrange(
+        (size.width, size.height),
+        snapshot.preferences,
+        cover,
+        FLOATING,
+    ))
 }
 
-/// Shows the active tab under the strip and hides the rest. The interface takes
-/// the whole window while the instance list is open.
+fn place(webview: &Webview, area: Area) -> tauri::Result<()> {
+    webview.set_bounds(Rect {
+        position: LogicalPosition::new(area.x, area.y).into(),
+        size: LogicalSize::new(area.width, area.height).into(),
+    })?;
+    #[cfg(target_os = "macos")]
+    webview.with_webview(|platform| crate::macos::fill_title_bar(&platform))?;
+    Ok(())
+}
+
+/// Puts our interface and the active tab in place and hides the other tabs.
 fn layout(app: &AppHandle) -> tauri::Result<()> {
     let window = window(app)?;
-    let snapshot = app.state::<Shell>().snapshot();
-    let area = page_area(&window)?;
+    let shell = app.state::<Shell>();
+    let snapshot = shell.snapshot();
+    let (interface, page) = areas(&window, &snapshot)?;
 
+    #[cfg(target_os = "macos")]
+    {
+        let visible = snapshot.home || snapshot.revealed || !snapshot.preferences.tabs_hidden;
+        crate::macos::show_window_buttons(&window, visible)?;
+        shell.lock().window_buttons = visible && !window.is_fullscreen()?;
+    }
     if let Some(ui) = app.get_webview(UI) {
-        let height = if snapshot.home {
-            area.size.height + STRIP_HEIGHT
-        } else {
-            STRIP_HEIGHT
-        };
-        ui.set_bounds(Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: LogicalSize::new(area.size.width, height).into(),
-        })?;
-        if snapshot.home {
-            ui.set_focus()?;
-        }
+        place(&ui, interface)?;
     }
     for tab in &snapshot.tabs {
         let Some(webview) = app.get_webview(&tab_label(tab)) else {
             continue;
         };
         if Some(tab.id) == snapshot.active && !snapshot.home {
-            webview.set_bounds(Rect {
-                position: area.position.into(),
-                size: area.size.into(),
-            })?;
+            place(&webview, page)?;
             webview.show()?;
-            webview.set_focus()?;
         } else {
             webview.hide()?;
         }
     }
     changed(app);
     Ok(())
+}
+
+/// Gives the keyboard to whatever is in front.
+fn focus(app: &AppHandle) -> tauri::Result<()> {
+    let front = if app.state::<Shell>().snapshot().home {
+        app.get_webview(UI)
+    } else {
+        active_webview(app)
+    };
+    front.map_or(Ok(()), |webview| webview.set_focus())
 }
 
 fn changed(app: &AppHandle) {

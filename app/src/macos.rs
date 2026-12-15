@@ -7,15 +7,15 @@
 use std::{cell::Cell, ffi::CStr, mem, sync::OnceLock};
 
 use block2::RcBlock;
-use client_core::{Frame, InstanceId};
+use client_core::{Frame, InstanceId, TabsSide};
 use objc2::{
     MainThreadMarker,
     rc::Retained,
     runtime::{AnyClass, AnyObject, Imp, Sel},
     sel,
 };
-use objc2_app_kit::{NSEvent, NSView, NSWindow};
-use objc2_foundation::{NSDate, NSUUID};
+use objc2_app_kit::{NSEvent, NSView, NSWindow, NSWindowButton, NSWindowOrderingMode};
+use objc2_foundation::{NSDate, NSEdgeInsets, NSUUID};
 use objc2_web_kit::{WKNavigationAction, WKWebView, WKWebsiteDataStore};
 use tauri::{
     AppHandle, Runtime,
@@ -120,6 +120,51 @@ unsafe extern "C-unwind" fn decide_policy(
     FRAME.set(None);
 }
 
+/// Lets a webview use the space behind the title bar. WebKit would otherwise
+/// push its content down by the height of the bar. Call it after every move.
+pub fn fill_title_bar(webview: &PlatformWebview) {
+    // SAFETY: the view is valid during `with_webview`, on the main thread.
+    let view = unsafe { &*webview.inner().cast::<NSView>() };
+    let inset = |top| NSEdgeInsets {
+        top,
+        left: 0.0,
+        bottom: 0.0,
+        right: 0.0,
+    };
+    view.setAdditionalSafeAreaInsets(inset(0.0));
+    view.setAdditionalSafeAreaInsets(inset(-view.safeAreaInsets().top));
+}
+
+/// Puts a page behind our interface, so that hidden tabs can slide over it.
+pub fn send_to_back(webview: &PlatformWebview) {
+    // SAFETY: as above.
+    let view = unsafe { &*webview.inner().cast::<NSView>() };
+    if let Some(parent) = unsafe { view.superview() } {
+        parent.addSubview_positioned_relativeTo(view, NSWindowOrderingMode::Below, None);
+    }
+}
+
+/// Hides the close, minimize and zoom buttons together with the tabs.
+pub fn show_window_buttons(window: &tauri::Window, visible: bool) -> tauri::Result<()> {
+    let window = window.clone();
+    window.clone().run_on_main_thread(move || {
+        let Ok(window) = window.ns_window() else {
+            return;
+        };
+        // SAFETY: the window is alive and this is the main thread.
+        let window = unsafe { &*window.cast::<NSWindow>() };
+        for button in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = window.standardWindowButton(button) {
+                button.setHidden(!visible);
+            }
+        }
+    })
+}
+
 /// Deletes every cookie, file and worker of a profile and waits until it is done.
 pub async fn empty_profile(app: &AppHandle, id: InstanceId) -> tauri::Result<()> {
     let (sender, receiver) = oneshot::channel();
@@ -188,7 +233,7 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         comments: Some("Not affiliated with Odoo S.A.".into()),
         ..AboutMetadata::default()
     };
-    let program = SubmenuBuilder::new(app, "odoo-client-4-all")
+    let program = SubmenuBuilder::new(app, "Ohdoo")
         .about(Some(about))
         .separator()
         .hide()
@@ -214,6 +259,13 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .build()?;
     let view = SubmenuBuilder::new(app, "View")
         .item(&item("reload", "Reload Page", "Cmd+R")?)
+        .separator()
+        .item(&item("hide-tabs", "Hide or Show Tabs", "Cmd+Shift+S")?)
+        .item(&item(
+            "move-tabs",
+            "Tabs on the Left or on Top",
+            "Cmd+Shift+E",
+        )?)
         .separator()
         .fullscreen()
         .build()?;
@@ -243,6 +295,19 @@ pub fn on_menu(app: &AppHandle, id: &str) {
             None => Ok(()),
         },
         "reload" => shell::active_webview(app).map_or(Ok(()), |webview| webview.reload()),
+        "hide-tabs" => {
+            let mut preferences = shell.snapshot().preferences;
+            preferences.tabs_hidden = !preferences.tabs_hidden;
+            shell::set_preferences(app, preferences, false)
+        }
+        "move-tabs" => {
+            let mut preferences = shell.snapshot().preferences;
+            preferences.tabs_side = match preferences.tabs_side {
+                TabsSide::Top => TabsSide::Left,
+                TabsSide::Left => TabsSide::Top,
+            };
+            shell::set_preferences(app, preferences, false)
+        }
         "next-tab" | "previous-tab" => {
             let offset = if id == "next-tab" { 1 } else { -1 };
             match shell.neighbour_tab(offset) {
@@ -252,6 +317,51 @@ pub fn on_menu(app: &AppHandle, id: &str) {
         }
         _ => Ok(()),
     };
+}
+
+/// How much of the top of a page the system believes to be covered.
+#[cfg(feature = "selftest")]
+pub fn covered_top(webview: &PlatformWebview) -> f64 {
+    // SAFETY: the view is valid during `with_webview`, on the main thread.
+    let view = unsafe { &*webview.inner().cast::<NSView>() };
+    view.safeAreaInsets().top
+}
+
+/// Saves what the window server shows of our own window, title bar included.
+#[cfg(feature = "selftest")]
+pub fn picture(file: &std::path::Path) -> bool {
+    use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSBitmapImageRep};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    #[allow(deprecated)] // Its replacement asks for permission to record the screen.
+    use objc2_core_graphics::CGWindowListCreateImage;
+    use objc2_core_graphics::{CGWindowImageOption, CGWindowListOption};
+
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(main);
+    let Some(window) = app.windows().firstObject() else {
+        return false;
+    };
+    let whole = CGRect::new(
+        CGPoint::new(f64::INFINITY, f64::INFINITY),
+        CGSize::new(0.0, 0.0),
+    );
+    #[allow(deprecated)]
+    let image = CGWindowListCreateImage(
+        whole,
+        CGWindowListOption::OptionIncludingWindow,
+        window.windowNumber() as u32,
+        CGWindowImageOption::BoundsIgnoreFraming,
+    );
+    let Some(image) = image else { return false };
+    use objc2::AnyThread;
+    let image = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+    let empty = objc2_foundation::NSDictionary::new();
+    // SAFETY: PNG needs no properties.
+    let png =
+        unsafe { image.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty) };
+    png.is_some_and(|png| std::fs::write(file, png.to_vec()).is_ok())
 }
 
 /// Draws the page even when the screen is locked or another window covers it.
