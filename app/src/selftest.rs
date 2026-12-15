@@ -476,16 +476,35 @@ fn command_k(page: &Page) -> Outcome {
 }
 
 fn blank_link(app: &AppHandle, page: &Page) -> Outcome {
-    // WebKit ignores the click unless a person made it, hence the key.
+    // Engines ignore the click unless a person made it, hence the key.
+    page.js("document.getElementById('blank').focus(); 0")?;
     #[cfg(target_os = "macos")]
-    {
-        page.js("document.getElementById('blank').focus(); 0")?;
-        page.press(&[crate::macos::Key::ENTER])?;
-    }
+    page.press(&[crate::macos::Key::ENTER])?;
     #[cfg(not(target_os = "macos"))]
-    page.js("document.getElementById('blank').click(); 0")?;
+    press_enter()?;
     wait("the tab", || {
         let tabs = app.state::<Shell>().snapshot().tabs;
         tabs.iter().any(|t| t.url.path() == "/blank").then_some(())
     })
+}
+
+/// Types on the real keyboard queue: whatever window is in front receives it.
+#[cfg(not(target_os = "macos"))]
+fn press_enter() -> Outcome {
+    thread::sleep(Duration::from_millis(500));
+    #[cfg(target_os = "linux")]
+    let command = ("xdotool", ["key", "Return"]);
+    #[cfg(windows)]
+    let command = (
+        "powershell",
+        [
+            "-Command",
+            "(New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')",
+        ],
+    );
+    let status = std::process::Command::new(command.0)
+        .args(command.1)
+        .status()
+        .map_err(|error| format!("{}: {error}", command.0))?;
+    same(status.success(), true)
 }

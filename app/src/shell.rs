@@ -384,6 +384,11 @@ fn tab_webview(
             | PermissionKind::DisplayCapture
             | PermissionKind::Geolocation
             | PermissionKind::ClipboardRead => PermissionResponse::Default,
+            // Odoo builds a report first and saves it later, so to the engine the
+            // second one looks automatic. Autoplay is the sound of a message.
+            PermissionKind::AutomaticDownloads | PermissionKind::Autoplay => {
+                PermissionResponse::Allow
+            }
             _ => PermissionResponse::Deny,
         }))
 }
