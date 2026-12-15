@@ -6,19 +6,25 @@
         return;
     }
     const ACTIONS = {
-        "Ctrl+KeyT": "new-tab",
-        "Ctrl+KeyW": "close-tab",
-        "Ctrl+KeyR": "reload",
+        "Ctrl+T": "new-tab",
+        "Ctrl+W": "close-tab",
+        "Ctrl+R": "reload",
         "F5": "reload",
         "Ctrl+Tab": "next-tab",
         "Ctrl+Shift+Tab": "previous-tab",
-        "Ctrl+Shift+KeyT": "reopen-tab",
-        "Ctrl+Shift+KeyK": "find",
-        "Ctrl+Shift+KeyS": "hide-tabs",
-        "Ctrl+Shift+KeyE": "move-tabs",
+        "Ctrl+Shift+T": "reopen-tab",
+        "Ctrl+Shift+K": "find",
+        "Ctrl+Shift+S": "hide-tabs",
+        "Ctrl+Shift+E": "move-tabs",
         "Ctrl+Shift+PageUp": "tab-back",
         "Ctrl+Shift+PageDown": "tab-forward",
-        "Ctrl+Alt+KeyL": "downloads",
+        "Ctrl+Alt+L": "downloads",
+    };
+    // The letter on the key, since layouts move them around. Where the layout has
+    // other letters, such as Cyrillic, the place of the key on a US keyboard.
+    const name = ({ key, code }) => {
+        if (/^[a-z]$/i.test(key)) return key.toUpperCase();
+        return key.length > 1 ? key : code.replace(/^Key/, "");
     };
     const internals = window.__TAURI_INTERNALS__;
     addEventListener(
@@ -28,7 +34,7 @@
             if (!event.isTrusted || event.metaKey || event.getModifierState("AltGraph")) {
                 return;
             }
-            const keys = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.code];
+            const keys = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", name(event)];
             const action = ACTIONS[keys.filter(Boolean).join("+")];
             if (action) {
                 event.preventDefault();

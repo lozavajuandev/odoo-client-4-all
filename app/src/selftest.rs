@@ -668,6 +668,10 @@ fn shortcuts(app: &AppHandle, page: &Page) -> Outcome {
                  { code: 'KeyK', key: 'K', ctrlKey: true, shiftKey: true, bubbles: true })); 0")?;
     thread::sleep(Duration::from_millis(300));
     same(shell.snapshot().view, View::Page)?;
+    page.js(
+        "window.__seen = []; addEventListener('keydown',
+             (e) => window.__seen.push([e.key, e.code, e.ctrlKey, e.altKey, e.shiftKey]), true); 0",
+    )?;
     page.take_keyboard()?;
     press_keys("ctrl+shift+k", "^+k")?;
     wait("the finder", || {
