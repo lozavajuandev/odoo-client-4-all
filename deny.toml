@@ -15,6 +15,8 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
+# Public domain, brought by the plugin that receives links.
+exceptions = [{ allow = ["CC0-1.0"], crate = "tiny-keccak" }]
 
 [bans]
 multiple-versions = "allow"
