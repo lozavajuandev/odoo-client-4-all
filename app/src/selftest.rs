@@ -430,29 +430,10 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
         downloaded("export.csv", b"a,b")
     });
 
-    report.add("a tab opened only for a file closes by itself", {
-        let before = app.state::<Shell>().snapshot().tabs.len();
-        // WebKit does not write over a file, and here nobody picks another name.
-        let _ = std::fs::remove_file(downloads().join("report.pdf"));
-        a3.js("window.open('/report.pdf?again'); 0")?;
-        wait("the file", || {
-            let downloads = serde_json::to_value(app.state::<Shell>().snapshot().downloads);
-            let downloads = downloads.ok()?;
-            let done = downloads.as_array()?.iter().filter(|one| {
-                one["name"].as_str().is_some_and(|n| n.ends_with(".pdf")) && one["status"] == "done"
-            });
-            (done.count() == 2).then_some(())
-        })
-        .map_err(|error| {
-            let downloads = app.state::<Shell>().snapshot().downloads;
-            format!("{error}; {downloads:?}")
-        })
-        .and_then(|()| {
-            wait("the tab to close", || {
-                (app.state::<Shell>().snapshot().tabs.len() == before).then_some(())
-            })
-        })
-    });
+    report.add(
+        "a tab opened only for a file closes by itself",
+        only_for_a_file(app, &a3),
+    );
     a3.activate()?;
 
     #[cfg(target_os = "macos")]
@@ -465,6 +446,28 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
     );
     report.add("the next start brings the tabs back", restoring(app));
     Ok(())
+}
+
+fn only_for_a_file(app: &AppHandle, page: &Page) -> Outcome {
+    let shell = app.state::<Shell>();
+    let all_saved = |count: usize| {
+        wait("the files", || {
+            let downloads = serde_json::to_value(shell.snapshot().downloads).ok()?;
+            let downloads = downloads.as_array()?;
+            let saved = downloads.iter().all(|one| one["status"] == "done");
+            (saved && downloads.len() == count).then_some(())
+        })
+        .map_err(|error| format!("{error}; {:?}", shell.snapshot().downloads))
+    };
+    let before = shell.snapshot().tabs.len();
+    all_saved(2)?;
+    // WebKit does not write over a file, and here nobody picks another name.
+    std::fs::remove_file(downloads().join("report.pdf")).map_err(text)?;
+    page.js("window.open('/report.pdf?again'); 0")?;
+    all_saved(3)?;
+    wait("the tab to close", || {
+        (shell.snapshot().tabs.len() == before).then_some(())
+    })
 }
 
 fn awake(app: &AppHandle) -> Vec<TabId> {

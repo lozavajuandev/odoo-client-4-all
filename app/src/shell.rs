@@ -349,6 +349,21 @@ pub async fn remove_instance(app: &AppHandle, id: InstanceId) -> tauri::Result<(
             .map(|tab| tab.id)
             .collect()
     };
+    // The profile can stay on disk until the next start, so sign out first. Here
+    // that takes an open page of the instance; macOS does it further down.
+    #[cfg(windows)]
+    {
+        let label = {
+            let state = shell.lock();
+            let mut tabs = state.tabs.list().iter();
+            tabs.find(|tab| tab.instance == id && !tab.asleep)
+                .map(tab_label)
+        };
+        if let Some(webview) = label.and_then(|label| app.get_webview(&label)) {
+            webview.clear_all_browsing_data()?;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
     close_tabs(app, &open)?;
     {
         let mut state = shell.lock();
@@ -361,7 +376,9 @@ pub async fn remove_instance(app: &AppHandle, id: InstanceId) -> tauri::Result<(
     // profile, the next time the app starts.
     #[cfg(target_os = "macos")]
     crate::macos::empty_profile(app, id).await?;
-    for _ in 0..6 {
+    // Windows lets go of it some seconds after the last page closes.
+    let attempts = if cfg!(windows) { 60 } else { 6 };
+    for _ in 0..attempts {
         if delete_profile(app, id).await.is_ok() {
             break;
         }
