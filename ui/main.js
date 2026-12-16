@@ -181,6 +181,7 @@ function describe(element, label) {
 }
 
 let drawnInstances;
+let drawnActive;
 let preferences;
 let shown;
 let pressed = false;
@@ -199,6 +200,12 @@ function draw(state) {
     describe($("#side"), preferences.tabs_side === "top" ? text.left : text.top);
     describe($("#hide"), preferences.tabs_hidden ? text.show : text.hide);
     $("#tabs").replaceChildren(...state.tabs.map((tab) => tabElement(tab, state)));
+    // Only when it changes: a new title must not undo where the person scrolled.
+    const active = `${state.active} ${state.view} ${preferences.tabs_side}`;
+    if (active !== drawnActive) {
+        drawnActive = active;
+        $(".tab[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
     $("#home").hidden = state.view !== "instances";
     $("#finder").hidden = state.view !== "finder";
     if (state.view === "finder" && shown !== "finder") {
@@ -272,6 +279,11 @@ function startDrag(down, element, tab) {
     element.addEventListener("pointerup", end);
     element.addEventListener("pointercancel", end);
 }
+
+// A mouse wheel only goes up and down, and the tabs on top go sideways.
+$("#tabs").addEventListener("wheel", (event) => {
+    if (preferences.tabs_side === "top" && !event.deltaX) $("#tabs").scrollLeft += event.deltaY;
+}, { passive: true });
 
 describe($("#new"), text.newTab);
 describe($("#saved"), text.downloads);
