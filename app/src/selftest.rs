@@ -506,6 +506,9 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
     });
     report.add("the next start brings the tabs back", restoring(app));
     report.add("a link from outside opens its page", links(app, &home));
+    report.add("a web link opens here only if it is of an instance", {
+        web_links(app, &home, &external)
+    });
     Ok(())
 }
 
@@ -637,6 +640,30 @@ fn links(app: &AppHandle, home: &str) -> Outcome {
     follow("https://elsewhere.test/")?;
     same(shell.snapshot().tabs.len(), before + 1)?;
     same(shell.snapshot().view, View::Instances)
+}
+
+/// What the system sends when the app is the default browser.
+fn web_links(app: &AppHandle, home: &str, external: &Events) -> Outcome {
+    let shell = app.state::<Shell>();
+    let follow = |link: &str| {
+        let link = link.parse().map_err(text)?;
+        shell::follow_link(app, &link).map_err(text)
+    };
+    let before = shell.snapshot().tabs.len();
+    follow(&format!("{home}/from-the-chat"))?;
+    let now = shell.snapshot();
+    same(now.tabs.len(), before + 1)?;
+    same(now.view, View::Page)?;
+    let active = now.tabs.iter().find(|tab| Some(tab.id) == now.active);
+    same(active.map(|tab| tab.url.path()), Some("/from-the-chat"))?;
+
+    let with_password = home.replace("://", "://me:secret@");
+    for link in ["https://elsewhere.test/web-link", &with_password] {
+        follow(link)?;
+        wait("the browser", || external.find("", link))?;
+    }
+    let after = shell.snapshot();
+    same((after.tabs.len(), after.active), (before + 1, now.active))
 }
 
 fn notification_click(app: &AppHandle, page: &Page, other: &Page) -> Outcome {

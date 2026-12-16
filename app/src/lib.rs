@@ -1,5 +1,8 @@
 mod actions;
 mod bridge;
+#[cfg(target_os = "macos")]
+#[cfg_attr(feature = "selftest", allow(dead_code))]
+mod browser;
 mod commands;
 mod downloads;
 #[cfg(target_os = "macos")]
@@ -9,6 +12,7 @@ mod selftest;
 mod shell;
 mod store;
 
+use client_core::is_web_link;
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_notification::NotificationExt;
@@ -26,8 +30,12 @@ fn listen(app: &AppHandle) -> tauri::Result<()> {
     let follow = |app: &AppHandle, links: Vec<url::Url>| {
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            // One link, one tab: a page cannot open many at once.
-            links.first().map(|link| shell::follow_link(&app, link))
+            let (web, ours): (Vec<_>, Vec<_>) = links.into_iter().partition(is_web_link);
+            // One link of ours, one tab: a page cannot open many at once. Web links
+            // come from programs, and losing one would be worse.
+            for link in web.iter().chain(ours.first()) {
+                let _ = shell::follow_link(&app, link);
+            }
         });
     };
     if let Ok(Some(links)) = app.deep_link().get_current() {
@@ -87,6 +95,8 @@ pub fn run() {
         ])
         .setup(|app| {
             shell::start(app.handle())?;
+            #[cfg(all(target_os = "macos", not(feature = "selftest")))]
+            browser::remember(app.handle());
             listen(app.handle())?;
             #[cfg(feature = "selftest")]
             selftest::start(app.handle().clone());
