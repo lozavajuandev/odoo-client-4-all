@@ -1,9 +1,11 @@
-use serde::Serialize;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::InstanceId;
+use crate::{Instance, InstanceId};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct TabId(u32);
 
@@ -16,6 +18,29 @@ impl std::fmt::Display for TabId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Tab {
     pub id: TabId,
+    pub instance: InstanceId,
+    pub title: String,
+    pub url: Url,
+    /// Only the address and the title are left; the page loads when needed.
+    pub asleep: bool,
+    /// Counts the pages this tab has had, so that a new one never takes the
+    /// name of one that is still closing.
+    #[serde(skip)]
+    pub page: u32,
+    /// When it stopped being the active tab.
+    #[serde(skip)]
+    left: Instant,
+}
+
+/// The open tabs as they are kept on disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub tabs: Vec<SavedTab>,
+    pub active: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedTab {
     pub instance: InstanceId,
     pub title: String,
     pub url: Url,
@@ -51,30 +76,155 @@ impl Tabs {
 
     /// Opens a tab next to the active one and brings it to the front.
     pub fn open(&mut self, instance: InstanceId, url: Url) -> TabId {
-        self.last_id += 1;
-        let id = TabId(self.last_id);
         let at = self
             .active
             .and_then(|active| self.position(active))
             .map_or(self.list.len(), |i| i + 1);
-        let tab = Tab {
-            id,
+        let mut tab = self.create(instance, url);
+        tab.asleep = false;
+        let id = tab.id;
+        self.list.insert(at, tab);
+        self.activate(id);
+        id
+    }
+
+    fn create(&mut self, instance: InstanceId, url: Url) -> Tab {
+        self.last_id += 1;
+        Tab {
+            id: TabId(self.last_id),
             instance,
             title: String::new(),
             url,
+            asleep: true,
+            page: 0,
+            left: Instant::now(),
+        }
+    }
+
+    pub fn session(&self) -> Session {
+        let active = self.active.and_then(|active| self.position(active));
+        Session {
+            tabs: self
+                .list
+                .iter()
+                .map(|tab| SavedTab {
+                    instance: tab.instance,
+                    title: tab.title.clone(),
+                    url: tab.url.clone(),
+                })
+                .collect(),
+            active: active.unwrap_or_default(),
+        }
+    }
+
+    /// Adds the tabs of an earlier run, all asleep. Skips the ones whose instance
+    /// is gone or whose address is not part of it, since the file can be edited.
+    pub fn restore(&mut self, session: Session, instances: &[Instance]) {
+        for (position, saved) in session.tabs.into_iter().enumerate() {
+            let known = instances
+                .iter()
+                .any(|instance| instance.id == saved.instance && instance.owns(&saved.url));
+            if !known || saved.url.scheme() == "blob" {
+                continue;
+            }
+            let mut tab = self.create(saved.instance, saved.url);
+            tab.title = saved.title;
+            if self.active.is_none() || position == session.active {
+                self.active = Some(tab.id);
+            }
+            self.list.push(tab);
+        }
+    }
+
+    /// Returns false when the tab was already awake or does not exist.
+    pub fn wake(&mut self, id: TabId) -> bool {
+        match self.get_mut(id) {
+            Some(tab) if tab.asleep => {
+                tab.asleep = false;
+                tab.page += 1;
+                tab.left = Instant::now();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Puts a tab to sleep, unless it became needed in the meantime.
+    pub fn sleep(&mut self, id: TabId) -> Option<Tab> {
+        if !self.can_sleep(id) {
+            return None;
+        }
+        let tab = self.get_mut(id)?;
+        tab.asleep = true;
+        Some(tab.clone())
+    }
+
+    /// Messages arrive through an open page, so every instance keeps one awake.
+    fn can_sleep(&self, id: TabId) -> bool {
+        let Some(tab) = self.get(id) else {
+            return false;
         };
-        self.list.insert(at, tab);
-        self.active = Some(id);
-        id
+        let mut others = self.list.iter().filter(|other| other.id != id);
+        !tab.asleep
+            && self.active != Some(id)
+            && others.any(|other| other.instance == tab.instance && !other.asleep)
+    }
+
+    /// The tabs nobody has looked at for a while, the most forgotten first.
+    pub fn idle(&self, now: Instant, limit: Duration) -> Vec<TabId> {
+        let mut idle: Vec<&Tab> = self
+            .list
+            .iter()
+            .filter(|tab| self.can_sleep(tab.id))
+            .filter(|tab| now.saturating_duration_since(tab.left) >= limit)
+            .collect();
+        idle.sort_by_key(|tab| tab.left);
+        idle.into_iter().map(|tab| tab.id).collect()
+    }
+
+    /// One sleeping tab for each instance that has no page to receive messages.
+    pub fn unattended(&self) -> Vec<TabId> {
+        let mut attended: Vec<InstanceId> = self
+            .list
+            .iter()
+            .filter(|tab| !tab.asleep)
+            .map(|tab| tab.instance)
+            .collect();
+        let mut wanted = Vec::new();
+        for tab in &self.list {
+            if !attended.contains(&tab.instance) {
+                attended.push(tab.instance);
+                wanted.push(tab.id);
+            }
+        }
+        wanted
+    }
+
+    /// Moves a tab to a position, counted without the tab itself.
+    pub fn move_to(&mut self, id: TabId, position: usize) {
+        if let Some(from) = self.position(id) {
+            let tab = self.list.remove(from);
+            self.list.insert(position.min(self.list.len()), tab);
+        }
+    }
+
+    /// Moves the active tab, stopping at the ends.
+    pub fn shift_active(&mut self, offset: isize) {
+        if let Some((id, at)) = self.active.and_then(|id| Some((id, self.position(id)?))) {
+            self.move_to(id, at.saturating_add_signed(offset));
+        }
     }
 
     /// Returns false when the tab does not exist.
     pub fn activate(&mut self, id: TabId) -> bool {
-        let exists = self.position(id).is_some();
-        if exists {
-            self.active = Some(id);
+        if self.position(id).is_none() {
+            return false;
         }
-        exists
+        let before = self.active.replace(id);
+        if let Some(tab) = before.and_then(|before| self.get_mut(before)) {
+            tab.left = Instant::now();
+        }
+        true
     }
 
     /// Closing the active tab activates the one that takes its place.
@@ -183,5 +333,79 @@ mod tests {
         }
         assert_eq!(reopened, REMEMBERED_CLOSED_TABS);
         assert_eq!(last.unwrap().path(), "/24");
+    }
+
+    #[test]
+    fn moves_a_tab_and_keeps_it_active() {
+        let (mut tabs, ids) = tabs(3);
+        tabs.move_to(ids[2], 0);
+        assert_eq!(order(&tabs), [ids[2], ids[0], ids[1]]);
+        assert_eq!(tabs.active(), Some(ids[2]));
+        tabs.move_to(ids[2], 99);
+        assert_eq!(order(&tabs), ids);
+        tabs.shift_active(1);
+        assert_eq!(order(&tabs), ids);
+        tabs.shift_active(-1);
+        assert_eq!(order(&tabs), [ids[0], ids[2], ids[1]]);
+    }
+
+    const LATER: Duration = Duration::from_secs(3600);
+
+    #[test]
+    fn every_instance_keeps_a_tab_awake() {
+        let (mut tabs, ids) = tabs(3);
+        let other = tabs.open(InstanceId::random(), Url::parse("https://a.test/").unwrap());
+        // The active tab belongs to another instance, so one of these must stay.
+        assert_eq!(tabs.idle(Instant::now(), LATER), []);
+        assert_eq!(tabs.idle(Instant::now() + LATER, LATER), ids);
+        assert!(tabs.sleep(ids[0]).is_some());
+        assert!(tabs.sleep(ids[0]).is_none());
+        assert!(tabs.sleep(ids[1]).is_some());
+        assert!(tabs.sleep(ids[2]).is_none());
+        assert!(tabs.sleep(other).is_none());
+        assert_eq!(tabs.idle(Instant::now() + LATER, LATER), []);
+    }
+
+    #[test]
+    fn a_tab_that_wakes_gets_a_new_page() {
+        let (mut tabs, ids) = tabs(2);
+        assert!(!tabs.wake(ids[0]));
+        let before = tabs.sleep(ids[0]).unwrap().page;
+        assert!(tabs.wake(ids[0]));
+        assert_ne!(tabs.get(ids[0]).unwrap().page, before);
+    }
+
+    #[test]
+    fn restores_a_session_asleep() {
+        let one = Instance::new("", Url::parse("https://one.test/").unwrap());
+        let two = Instance::new("", Url::parse("https://two.test/").unwrap());
+        let mut before = Tabs::default();
+        for (instance, url) in [
+            (&one, "https://one.test/a"),
+            (&one, "https://one.test/b"),
+            (&two, "https://two.test/c"),
+            (&two, "https://evil.test/"),
+        ] {
+            before.open(instance.id, Url::parse(url).unwrap());
+        }
+        let second = before.list()[1].id;
+        before.activate(second);
+        before.get_mut(second).unwrap().title = "B".into();
+        let saved = serde_json::to_string(&before.session()).unwrap();
+
+        let mut after = Tabs::default();
+        let instances = [one, two];
+        after.restore(serde_json::from_str(&saved).unwrap(), &instances);
+        assert_eq!(after.list().len(), 3);
+        assert!(after.list().iter().all(|tab| tab.asleep));
+        let active = after.active().unwrap();
+        assert_eq!(after.get(active).unwrap().title, "B");
+        after.wake(active);
+        assert_eq!(after.unattended(), [after.list()[2].id]);
+
+        let mut without = Tabs::default();
+        without.restore(before.session(), &instances[1..]);
+        assert_eq!(without.list().len(), 1);
+        assert_eq!(without.active(), Some(without.list()[0].id));
     }
 }

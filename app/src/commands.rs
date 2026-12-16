@@ -4,8 +4,9 @@
 
 use client_core::{Instance, InstanceId, Preferences, TabId, parse_address};
 use tauri::{AppHandle, Manager};
+use tauri_plugin_opener::OpenerExt;
 
-use crate::shell::{self, Shell, Snapshot};
+use crate::shell::{self, Shell, Snapshot, View};
 
 type Reply<T = ()> = Result<T, String>;
 
@@ -61,8 +62,23 @@ pub async fn ui_close_tab(app: AppHandle, tab: TabId) -> Reply {
 }
 
 #[tauri::command]
-pub async fn ui_show_home(app: AppHandle, visible: bool) -> Reply {
-    shell::show_home(&app, visible).map_err(text)
+pub async fn ui_move_tab(app: AppHandle, tab: TabId, position: usize) {
+    shell::move_tab(&app, tab, position);
+}
+
+#[tauri::command]
+pub async fn ui_show(app: AppHandle, view: View) -> Reply {
+    shell::show(&app, view).map_err(text)
+}
+
+/// Shows the file in its folder. It never opens it: an Odoo user can attach a
+/// program to a record.
+#[tauri::command]
+pub async fn ui_show_download(app: AppHandle, download: u32) -> Reply {
+    let file = app.state::<Shell>().downloaded_file(download);
+    app.opener()
+        .reveal_item_in_dir(file.ok_or("unknown download")?)
+        .map_err(text)
 }
 
 #[tauri::command]

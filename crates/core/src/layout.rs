@@ -27,8 +27,8 @@ pub struct Area {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cover {
-    /// The instance list takes the whole window.
-    Home,
+    /// Our own interface takes the whole window.
+    Full,
     Page {
         /// Hidden tabs are out because the mouse is on them.
         revealed: bool,
@@ -92,7 +92,7 @@ pub fn arrange(
             },
         ),
     };
-    if cover == Cover::Home {
+    if cover == Cover::Full {
         (window, page)
     } else {
         (tabs, page)
@@ -140,8 +140,8 @@ mod tests {
     }
 
     #[test]
-    fn home_takes_the_whole_window() {
-        let (home, _) = at(TabsSide::Left, true, Cover::Home, true);
+    fn our_interface_can_take_the_whole_window() {
+        let (home, _) = at(TabsSide::Left, true, Cover::Full, true);
         assert_eq!((home.width, home.height), WINDOW);
     }
 

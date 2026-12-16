@@ -12,4 +12,4 @@ pub use instance::{AddressError, Instance, InstanceId, parse_address};
 pub use layout::{Area, Cover, Preferences, TabsSide, arrange};
 pub use limit::RateLimiter;
 pub use navigation::{Decision, Frame, decide, is_openable_externally};
-pub use tabs::{Tab, TabId, Tabs};
+pub use tabs::{Session, Tab, TabId, Tabs};

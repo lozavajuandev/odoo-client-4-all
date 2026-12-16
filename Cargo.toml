@@ -8,7 +8,7 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.92"
 license = "LGPL-3.0-or-later"
-repository = "https://github.com/lozavajuandev/odoo-client-4-all"
+repository = "https://github.com/lozavajuandev/ohdoo"
 publish = false
 
 [workspace.lints.rust]
