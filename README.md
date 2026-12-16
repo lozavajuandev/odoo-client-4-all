@@ -74,6 +74,11 @@ Shortcuts on macOS (on Windows and Linux, `Ctrl` takes the place of `Cmd`): `Cmd
 `Ctrl+Shift+PageDown` move the tab, `Cmd+Alt+L`
 downloads (`Ctrl+J` on Windows and Linux).
 
+On macOS the app can also open the links to your Odoo that you click in other
+programs, such as a chat. Install it in Applications, start it once and choose it
+in System Settings > Desktop & Dock > Default web browser. Links to your
+instances open in a tab; the rest goes to the browser you had before.
+
 To send the page you see in your browser to the app, save this as a bookmark.
 Links need the installed app, not `cargo run`, on macOS:
 

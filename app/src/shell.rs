@@ -9,7 +9,8 @@ use std::{
 
 use client_core::{
     Area, Cover, Decision, Frame, Instance, InstanceId, Preferences, RateLimiter, SavedTab,
-    Session, Tab, TabId, Tabs, arrange, decide, is_openable_externally, linked_page,
+    Session, Tab, TabId, Tabs, arrange, decide, has_credentials, is_openable_externally,
+    is_web_link, linked_page,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -39,7 +40,7 @@ const SLEEP_AFTER: Duration = Duration::from_secs(15 * 60);
 
 pub struct Shell {
     state: Mutex<State>,
-    folder: PathBuf,
+    pub folder: PathBuf,
     changed: Notify,
 }
 
@@ -71,6 +72,36 @@ struct State {
     /// Which tab each notification came from, the latest last.
     notices: VecDeque<(i32, TabId, InstanceId)>,
     badge: u32,
+    #[cfg(target_os = "macos")]
+    hidden: Hidden,
+}
+
+/// Whether the person hid the app. The system uncovers it to hand over a link,
+/// which looks the same as the person coming back, only that the link follows.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default)]
+enum Hidden {
+    #[default]
+    No,
+    Yes,
+    Until(Instant),
+}
+
+#[cfg(target_os = "macos")]
+impl Hidden {
+    fn uncover(&mut self, now: Instant) {
+        if matches!(self, Self::Yes) {
+            *self = Self::Until(now);
+        }
+    }
+
+    fn was_until(self, now: Instant) -> bool {
+        match self {
+            Self::No => false,
+            Self::Yes => true,
+            Self::Until(then) => now.duration_since(then) < Duration::from_secs(1),
+        }
+    }
 }
 
 struct Limits {
@@ -244,8 +275,15 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
         #[cfg(target_os = "macos")]
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = handle.hide();
+            let _ = hide(&handle);
         }
+        #[cfg(target_os = "macos")]
+        WindowEvent::Focused(true) => {
+            let shell = handle.state::<Shell>();
+            shell.lock().hidden.uncover(Instant::now());
+        }
+        #[cfg(target_os = "macos")]
+        WindowEvent::Focused(false) => notice_hiding(&handle),
         _ => {}
     });
     layout(app)?;
@@ -697,7 +735,13 @@ pub fn open_externally(app: &AppHandle, url: &Url) {
     #[cfg(not(feature = "selftest"))]
     {
         use tauri_plugin_opener::OpenerExt;
-        let _ = app.opener().open_url(url.as_str(), None::<&str>);
+        #[cfg(target_os = "macos")]
+        let browser = is_web_link(url)
+            .then(|| crate::browser::instead_of_us(app))
+            .flatten();
+        #[cfg(not(target_os = "macos"))]
+        let browser = None::<String>;
+        let _ = app.opener().open_url(url.as_str(), browser);
     }
 }
 
@@ -775,27 +819,54 @@ pub fn reopen_tab(app: &AppHandle, place: usize) -> tauri::Result<()> {
 /// it shows the instances and says nothing about the address: whoever made the
 /// link could use that to suggest a false one.
 pub fn follow_link(app: &AppHandle, link: &Url) -> tauri::Result<()> {
+    if is_web_link(link) {
+        return follow_web_link(app, link);
+    }
     come_forward(app)?;
-    let Some(page) = linked_page(link) else {
-        return Ok(());
-    };
+    match linked_page(link) {
+        Some(page) if !open_page(app, &page)? => show(app, View::Instances),
+        _ => Ok(()),
+    }
+}
+
+/// As the default browser we get the links of every program. We keep the ones of
+/// an instance, and the rest goes to the browser without bothering anyone.
+fn follow_web_link(app: &AppHandle, link: &Url) -> tauri::Result<()> {
+    if !has_credentials(link) && open_page(app, link)? {
+        return come_forward(app);
+    }
+    // The system uncovers us to hand over the link; go back before the browser
+    // comes, so that it is the one left in front.
+    #[cfg(target_os = "macos")]
+    if app.state::<Shell>().lock().hidden.was_until(Instant::now()) {
+        hide(app)?;
+    }
+    open_externally(app, link);
+    Ok(())
+}
+
+/// Goes to the tab of a page or opens one. `false` if it is of no instance.
+fn open_page(app: &AppHandle, page: &Url) -> tauri::Result<bool> {
     let shell = app.state::<Shell>();
     let (open, owner) = {
         let state = shell.lock();
-        let open = state.tabs.list().iter().find(|tab| tab.url == page);
+        let open = state.tabs.list().iter().find(|tab| tab.url == *page);
         // Two accounts on one server: the one in use goes first.
         let active = state.tabs.active().and_then(|id| state.tabs.get(id));
         let active = active.map(|tab| tab.instance);
-        let mut owners = state.instances.iter().filter(|one| one.owns(&page));
+        let mut owners = state.instances.iter().filter(|one| one.owns(page));
         let first = owners.clone().next();
         let owner = owners.find(|one| Some(one.id) == active).or(first);
         (open.map(|tab| tab.id), owner.map(|one| one.id))
     };
     match (open, owner) {
-        (Some(tab), _) => activate_tab(app, tab),
-        (None, Some(owner)) => open_tab(app, owner, page).map(|_| ()),
-        (None, None) => show(app, View::Instances),
+        (Some(tab), _) => activate_tab(app, tab)?,
+        (None, Some(owner)) => {
+            open_tab(app, owner, page.clone())?;
+        }
+        (None, None) => return Ok(false),
     }
+    Ok(true)
 }
 
 /// Remembers who sent a notification and returns a number for it.
@@ -830,6 +901,28 @@ pub fn answer_notification(app: &AppHandle, notification: i32) -> tauri::Result<
         })
     };
     target.map_or(Ok(()), |tab| activate_tab(app, tab))
+}
+
+/// Cmd+H does not ask us. The window loses the keyboard a little before the app
+/// counts as hidden, so this looks from the next turn of the main thread.
+#[cfg(target_os = "macos")]
+fn notice_hiding(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            if crate::macos::is_hidden() {
+                handle.state::<Shell>().lock().hidden = Hidden::Yes;
+            }
+        })
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn hide(app: &AppHandle) -> tauri::Result<()> {
+    app.state::<Shell>().lock().hidden = Hidden::Yes;
+    app.hide()
 }
 
 pub fn come_forward(app: &AppHandle) -> tauri::Result<()> {
@@ -980,4 +1073,24 @@ fn changed(app: &AppHandle) {
         let _ = window.set_badge_count((unread > 0).then_some(unread.into()));
     }
     let _ = app.emit_to(UI, "state", shell.snapshot());
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_link_right_after_uncovering_hides_again() {
+        let start = Instant::now();
+        let mut hidden = Hidden::No;
+        hidden.uncover(start);
+        assert!(!hidden.was_until(start));
+        hidden = Hidden::Yes;
+        assert!(hidden.was_until(start));
+        hidden.uncover(start);
+        assert!(hidden.was_until(start + Duration::from_millis(300)));
+        // The person came back and is working.
+        hidden.uncover(start + Duration::from_secs(5));
+        assert!(!hidden.was_until(start + Duration::from_secs(5)));
+    }
 }

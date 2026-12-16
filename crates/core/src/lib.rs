@@ -12,6 +12,6 @@ pub mod tabs;
 pub use instance::{AddressError, Instance, InstanceId, parse_address};
 pub use layout::{Area, Cover, Preferences, TabsSide, arrange};
 pub use limit::RateLimiter;
-pub use link::{SCHEME, linked_page};
+pub use link::{SCHEME, has_credentials, is_web_link, linked_page, other_browser};
 pub use navigation::{Decision, Frame, decide, is_openable_externally};
 pub use tabs::{SavedTab, Session, Tab, TabId, Tabs};
