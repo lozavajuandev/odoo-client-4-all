@@ -3,6 +3,7 @@ name: CI
 on:
   push: { branches: [main] }
   pull_request:
+  workflow_dispatch:
 
 permissions: { contents: read }
 
@@ -23,7 +24,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025, ubuntu-24.04]
+        # GitHub often has no macOS machine to give and fails the run, so pull
+        # requests skip it. Run the workflow by hand to test a branch there.
+        os: ${{ fromJSON(github.event_name == 'pull_request'
+          && '["windows-2025", "ubuntu-24.04"]'
+          || '["macos-15", "windows-2025", "ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

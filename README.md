@@ -105,6 +105,9 @@ SELFTEST_ODOO=http://localhost:19069,test19 cargo run -p ohdoo --features selfte
 On macOS the keyboard checks need an unlocked screen and the bundled app; they
 report `SKIP` otherwise.
 
+CI tests pull requests on Windows and Linux only, and `main` on macOS too. To test
+a branch on macOS, run `gh workflow run ci.yml --ref <branch>`.
+
 ## License
 
 [LGPL-3.0-or-later](COPYING.LESSER), the license family of Odoo Community.
