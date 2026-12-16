@@ -31,6 +31,8 @@ pub const UI: &str = "ui";
 /// Elsewhere a page is always above our interface, so it makes room instead.
 const FLOATING: bool = cfg!(target_os = "macos");
 const BRIDGE: &str = include_str!("../../bridge/bridge.js");
+#[cfg(not(target_os = "macos"))]
+const SHORTCUTS: &str = include_str!("../../bridge/shortcuts.js");
 /// Asks a page whether closing it would lose something.
 const BUSY: &str = include_str!("../../bridge/busy.js");
 const SLEEP_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -74,12 +76,14 @@ struct State {
 struct Limits {
     notify: RateLimiter,
     open: RateLimiter,
+    shortcut: RateLimiter,
 }
 
 #[derive(Clone, Copy)]
 pub enum Request {
     Notify,
     Open,
+    Shortcut,
 }
 
 #[derive(Clone, Serialize)]
@@ -169,15 +173,17 @@ impl Shell {
         let limits = state.limits.entry(tab).or_insert_with(|| Limits {
             notify: RateLimiter::new(5, Duration::from_secs(2)),
             open: RateLimiter::new(5, Duration::from_secs(1)),
+            // Holding Ctrl+Tab repeats the key.
+            shortcut: RateLimiter::new(20, Duration::from_millis(50)),
         });
         match request {
             Request::Notify => &mut limits.notify,
             Request::Open => &mut limits.open,
+            Request::Shortcut => &mut limits.shortcut,
         }
         .allow(Instant::now())
     }
 
-    #[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
     pub fn active_tab(&self) -> Option<TabId> {
         self.lock().tabs.active()
     }
@@ -213,12 +219,13 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
     let configs = &app.config().app.windows;
     let config = configs.first().ok_or(tauri::Error::WindowNotFound)?;
     let window = WindowBuilder::from_config(app, config)?.build()?;
+    let interface = WebviewBuilder::new(UI, WebviewUrl::App("index.html".into()))
+        .accept_first_mouse(true)
+        .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"));
+    #[cfg(not(target_os = "macos"))]
+    let interface = interface.initialization_script(SHORTCUTS);
     let ui = window.add_child(
-        WebviewBuilder::new(UI, WebviewUrl::App("index.html".into()))
-            .accept_first_mouse(true)
-            .on_navigation(|url| {
-                url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
-            }),
+        interface,
         LogicalPosition::new(0.0, 0.0),
         LogicalSize::new(1280.0, 800.0),
     )?;
@@ -331,15 +338,16 @@ async fn is_busy(webview: &Webview) -> bool {
 
 /// Lets the pages of one instance, in their own tabs, call the bridge commands.
 fn grant_bridge(app: &AppHandle, instance: &Instance) -> tauri::Result<()> {
-    app.add_capability(
-        CapabilityBuilder::new(format!("bridge-{}", instance.id))
-            .local(false)
-            .remote(format!("{}*", instance.address))
-            .webview(format!("tab-{}-*", instance.id))
-            .permission("allow-bridge-notify")
-            .permission("allow-bridge-open")
-            .permission("allow-bridge-print"),
-    )
+    let capability = CapabilityBuilder::new(format!("bridge-{}", instance.id))
+        .local(false)
+        .remote(format!("{}*", instance.address))
+        .webview(format!("tab-{}-*", instance.id))
+        .permission("allow-bridge-notify")
+        .permission("allow-bridge-open")
+        .permission("allow-bridge-print");
+    #[cfg(not(target_os = "macos"))]
+    let capability = capability.permission("allow-shortcut");
+    app.add_capability(capability)
 }
 
 pub fn add_instance(app: &AppHandle, instance: Instance) -> tauri::Result<()> {
@@ -525,6 +533,8 @@ fn tab_webview(
     let builder = WebviewBuilder::new(tab_label(tab), WebviewUrl::External(tab.url.clone()))
         .initialization_script(BRIDGE.replace("__INSTANCE_ORIGIN__", &origin))
         .disable_drag_drop_handler();
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.initialization_script(SHORTCUTS);
 
     // WebKit leaves the browser's name out of embedded views, and Odoo looks for
     // it to turn on its fixes for Safari's engine. We add our own name as well.
@@ -699,7 +709,6 @@ pub fn activate_tab(app: &AppHandle, id: TabId) -> tauri::Result<()> {
     show_active(app)
 }
 
-#[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
 pub fn activate_neighbour(app: &AppHandle, offset: isize) -> tauri::Result<()> {
     {
         let shell = app.state::<Shell>();
@@ -717,7 +726,6 @@ pub fn move_tab(app: &AppHandle, id: TabId, position: usize) {
     changed(app);
 }
 
-#[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
 pub fn shift_tab(app: &AppHandle, offset: isize) {
     app.state::<Shell>().lock().tabs.shift_active(offset);
     changed(app);

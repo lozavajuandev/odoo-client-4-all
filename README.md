@@ -37,7 +37,8 @@ update. It runs against Odoo 18, 19 and 20.
 
 ## Security
 
-- Odoo pages can call three commands: show a notification, open an address and
+- Odoo pages can call three commands (four on Windows and Linux, where shortcuts
+  reach the app through the page): show a notification, open an address and
   print. Each one is limited, checked against the tab that calls it, and
   available only to the address of that instance.
 - The app never reads or stores your password. Cookies stay in the profile of
@@ -67,10 +68,11 @@ You need [Rust](https://rustup.rs) 1.92 or later and the
 cargo run
 ```
 
-Shortcuts on macOS: `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
+Shortcuts on macOS (on Windows and Linux, `Ctrl` takes the place of `Cmd`): `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
 `Ctrl+Tab` next, `Cmd+R` reload, `Cmd+Shift+K` find, `Cmd+Shift+S` hide or show the tabs,
 `Cmd+Shift+E` move them to the left or to the top, `Ctrl+Shift+PageUp` and
-`Ctrl+Shift+PageDown` move the tab, `Cmd+Alt+L` downloads.
+`Ctrl+Shift+PageDown` move the tab, `Cmd+Alt+L`
+downloads (`Ctrl+J` on Windows and Linux).
 
 To send the page you see in your browser to the app, save this as a bookmark.
 Links need the installed app, not `cargo run`, on macOS:

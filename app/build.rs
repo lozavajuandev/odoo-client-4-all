@@ -17,6 +17,7 @@ fn main() {
         "bridge_notify",
         "bridge_open",
         "bridge_print",
+        "shortcut",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to prepare the app");

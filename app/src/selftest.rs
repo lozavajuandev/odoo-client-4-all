@@ -212,6 +212,50 @@ impl Page {
         shell::activate_tab(&self.app, self.tab).map_err(text)
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn take_keyboard(&self) -> Outcome {
+        wait("the page to have the keyboard", || {
+            if self.js("document.hasFocus()") == Ok(Value::Bool(true)) {
+                return Some(());
+            }
+            let _ = self.webview.window().set_focus();
+            let _ = self.webview.set_focus();
+            thread::sleep(Duration::from_millis(250));
+            None
+        })
+    }
+
+    /// Another program sends the key, and on Windows our window does not always
+    /// get the keyboard back in time. A key that never arrived is pressed again;
+    /// the error says which ones did arrive.
+    #[cfg(not(target_os = "macos"))]
+    fn press_until(
+        &self,
+        what: &str,
+        linux: &str,
+        windows: &str,
+        done: impl Fn() -> bool,
+    ) -> Outcome {
+        self.js("window.__seen = []; addEventListener('keydown',
+                 (e) => window.__seen.push([e.key, e.ctrlKey, e.shiftKey]), true); 0")?;
+        for _ in 0..4 {
+            self.take_keyboard()?;
+            press_keys(linux, windows)?;
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                if done() {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            if self.js("window.__seen.length")? != 0 {
+                break;
+            }
+        }
+        let seen = self.js("JSON.stringify([document.hasFocus(), window.__seen])");
+        Err(format!("timed out: {what}; focus and keys: {seen:?}"))
+    }
+
     /// The keyboard checks mean nothing unless the app is in front.
     #[cfg(target_os = "macos")]
     pub fn press(&self, keys: &'static [crate::macos::Key]) -> Outcome {
@@ -443,6 +487,11 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
         "Cmd+K and Cmd+S are for Odoo, Cmd+Shift+S is ours",
         command_keys(&a3),
     );
+    #[cfg(not(target_os = "macos"))]
+    report.add("shortcuts work on a page and on our interface", {
+        shortcuts(app, &a3)
+    });
+    a3.activate()?;
     report.add("a click on a notification goes to its tab", {
         notification_click(app, &a2, &b2)
     });
@@ -640,6 +689,30 @@ fn command_keys(page: &Page) -> Outcome {
     same(page.js("window.__keys.join()")?, "k,s".into())
 }
 
+/// Presses Ctrl+Shift+K on an Odoo page, and again on our own interface with
+/// Ctrl+J, then checks that a page cannot press keys by itself.
+#[cfg(not(target_os = "macos"))]
+fn shortcuts(app: &AppHandle, page: &Page) -> Outcome {
+    let shell = app.state::<Shell>();
+    page.js("for (const target of [window, document.body])
+             target.dispatchEvent(new KeyboardEvent('keydown',
+                 { code: 'KeyK', key: 'K', ctrlKey: true, shiftKey: true, bubbles: true })); 0")?;
+    thread::sleep(Duration::from_millis(300));
+    same(shell.snapshot().view, View::Page)?;
+    let view = || shell.snapshot().view;
+    page.press_until("the finder", "ctrl+shift+k", "^+k", || {
+        view() == View::Finder
+    })?;
+    let interface = Page {
+        app: app.clone(),
+        tab: page.tab,
+        webview: app.get_webview(shell::UI).ok_or("no interface")?,
+    };
+    interface.press_until("the downloads", "ctrl+j", "^j", || {
+        view() == View::Downloads
+    })
+}
+
 fn blank_link(app: &AppHandle, page: &Page) -> Outcome {
     // Engines ignore the click unless a person made it, hence the key.
     page.js(
@@ -649,24 +722,13 @@ fn blank_link(app: &AppHandle, page: &Page) -> Outcome {
     )?;
     #[cfg(target_os = "macos")]
     page.press(&[crate::macos::Key::ENTER])?;
-    #[cfg(not(target_os = "macos"))]
-    {
-        wait("the page to have the keyboard", || {
-            if page.js("document.hasFocus()") == Ok(Value::Bool(true)) {
-                return Some(());
-            }
-            let _ = page.webview.window().set_focus();
-            let _ = page.webview.set_focus();
-            thread::sleep(Duration::from_millis(250));
-            None
-        })?;
-        press_enter()?;
-    }
-    wait("the tab", || {
+    let opened = || {
         let tabs = app.state::<Shell>().snapshot().tabs;
-        tabs.iter().any(|t| t.url.path() == "/blank").then_some(())
-    })
-    .map_err(|error| {
+        tabs.iter().any(|t| t.url.path() == "/blank")
+    };
+    #[cfg(not(target_os = "macos"))]
+    page.press_until("the tab", "Return", "{ENTER}", opened)?;
+    wait("the tab", || opened().then_some(())).map_err(|error| {
         // Tells a key that never arrived from a link that did nothing.
         let seen = page.js("JSON.stringify([document.hasFocus(), window.__seen])");
         format!("{error}; focus and events: {seen:?}")
@@ -675,15 +737,16 @@ fn blank_link(app: &AppHandle, page: &Page) -> Outcome {
 
 /// Types on the real keyboard queue: whatever window is in front receives it.
 #[cfg(not(target_os = "macos"))]
-fn press_enter() -> Outcome {
+fn press_keys(_linux: &str, _windows: &str) -> Outcome {
     thread::sleep(Duration::from_millis(500));
     #[cfg(target_os = "linux")]
-    let command = ("xdotool", ["key", "Return"]);
+    let command = ("xdotool", ["key", _linux]);
     // Windows does not let a program take the front by itself.
     #[cfg(windows)]
     let script = format!(
-        "$s = New-Object -ComObject WScript.Shell; $s.AppActivate({}); Start-Sleep -Milliseconds 500; $s.SendKeys('{{ENTER}}')",
-        std::process::id()
+        "$s = New-Object -ComObject WScript.Shell; $s.AppActivate({}); Start-Sleep -Milliseconds 500; $s.SendKeys('{}')",
+        std::process::id(),
+        _windows
     );
     #[cfg(windows)]
     let command = ("powershell", ["-Command", script.as_str()]);
