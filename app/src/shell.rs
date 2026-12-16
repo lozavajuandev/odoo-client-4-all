@@ -234,13 +234,19 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
     let _ = &ui;
 
     let handle = app.clone();
-    window.on_window_event(move |event| {
-        if matches!(
-            event,
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
-        ) {
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
             let _ = place_all(&handle);
         }
+        // Tauri ends the app with its last window, and the messages of Odoo with
+        // it. On macOS closing a window leaves the app running; Cmd+Q ends it.
+        // Hiding the app, not the window, lets the Dock and Cmd+Tab bring it back.
+        #[cfg(target_os = "macos")]
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = handle.hide();
+        }
+        _ => {}
     });
     layout(app)?;
 

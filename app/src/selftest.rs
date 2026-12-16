@@ -500,6 +500,10 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
         "idle tabs sleep, except the needed ones",
         sleeping(app, &a2),
     );
+    #[cfg(target_os = "macos")]
+    report.add("closing the window keeps the app and its pages", {
+        closing_the_window(app, &a3)
+    });
     report.add("the next start brings the tabs back", restoring(app));
     report.add("a link from outside opens its page", links(app, &home));
     Ok(())
@@ -586,6 +590,35 @@ fn restoring(app: &AppHandle) -> Outcome {
     let tab = shell.snapshot().active.ok_or("no tab")?;
     let app = app.clone();
     Page { app, tab, webview }.ready()
+}
+
+/// Without this the close button ends the app, and its messages stop arriving.
+#[cfg(target_os = "macos")]
+fn closing_the_window(app: &AppHandle, page: &Page) -> Outcome {
+    let shell = app.state::<Shell>();
+    let window = app.get_window(shell::WINDOW).ok_or("no window")?;
+    let hidden = || {
+        let (sender, receiver) = mpsc::channel();
+        let check = move || {
+            let _ = sender.send(crate::macos::is_hidden());
+        };
+        app.run_on_main_thread(check).ok()?;
+        receiver.recv_timeout(PATIENCE).ok()
+    };
+    let before = shell.session();
+    page.js("window.__kept = 'kept'; 0")?;
+    for _ in 0..3 {
+        // The same request that the close button makes.
+        window.close().map_err(text)?;
+        wait("the app to hide", || (hidden() == Some(true)).then_some(()))?;
+        same(page.js("window.__kept")?, "kept".into())?;
+        shell::come_forward(app).map_err(text)?;
+        wait("the app to come back", || {
+            (hidden() == Some(false)).then_some(())
+        })?;
+    }
+    same(page.js("window.__kept")?, "kept".into())?;
+    same(shell.session(), before)
 }
 
 fn links(app: &AppHandle, home: &str) -> Outcome {

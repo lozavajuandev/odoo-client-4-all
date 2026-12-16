@@ -419,6 +419,11 @@ pub fn is_in_front() -> bool {
     })
 }
 
+#[cfg(feature = "selftest")]
+pub fn is_hidden() -> bool {
+    MainThreadMarker::new().is_some_and(|main| NSApplication::sharedApplication(main).isHidden())
+}
+
 /// Sends a key through the app's own event path, which needs no permission from
 /// the system. Main thread only.
 #[cfg(feature = "selftest")]
