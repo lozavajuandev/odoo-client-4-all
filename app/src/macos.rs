@@ -269,6 +269,7 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file = SubmenuBuilder::new(app, "File")
         .item(&item("new-tab", "New Tab", "Cmd+T")?)
         .item(&item("reopen-tab", "Reopen Closed Tab", "Cmd+Shift+T")?)
+        .item(&item("find", "Find a Tab or Instance", "Cmd+Shift+K")?)
         .separator()
         .item(&item("close-tab", "Close Tab", "Cmd+W")?)
         .build()?;
@@ -325,7 +326,8 @@ fn obey(app: &AppHandle, id: &str) {
     let _ = match id {
         "new-tab" => shell::show(app, View::Instances),
         "downloads" => shell::show(app, View::Downloads),
-        "reopen-tab" => shell::reopen_tab(app),
+        "reopen-tab" => shell::reopen_tab(app, 0),
+        "find" => shell::show(app, View::Finder),
         "close-tab" => match shell.active_tab() {
             Some(tab) => shell::close_tab(app, tab),
             None => Ok(()),
@@ -435,6 +437,7 @@ impl Key {
     pub const ENTER: Self = Self(36, "\r", 0);
     pub const COMMAND_K: Self = Self(40, "k", 1 << 20);
     pub const COMMAND_S: Self = Self(1, "s", 1 << 20);
+    pub const COMMAND_SHIFT_K: Self = Self(40, "K", (1 << 20) | (1 << 17));
     pub const COMMAND_SHIFT_S: Self = Self(1, "S", (1 << 20) | (1 << 17));
 }
 

@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -32,6 +35,26 @@ pub struct Tab {
     left: Instant,
 }
 
+impl Tab {
+    fn saved(&self) -> SavedTab {
+        SavedTab {
+            instance: self.instance,
+            title: plain_title(&self.title).to_owned(),
+            url: self.url.clone(),
+        }
+    }
+}
+
+/// Odoo puts the number of unread messages before the title: "(3) Sales".
+fn count(title: &str) -> Option<(u32, &str)> {
+    let (count, rest) = title.strip_prefix('(')?.split_once(") ")?;
+    Some((count.parse().ok()?, rest))
+}
+
+fn plain_title(title: &str) -> &str {
+    count(title).map_or(title, |(_, rest)| rest)
+}
+
 /// The open tabs as they are kept on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -53,7 +76,7 @@ const REMEMBERED_CLOSED_TABS: usize = 20;
 pub struct Tabs {
     list: Vec<Tab>,
     active: Option<TabId>,
-    closed: Vec<(InstanceId, Url)>,
+    closed: Vec<SavedTab>,
     last_id: u32,
 }
 
@@ -104,22 +127,16 @@ impl Tabs {
     pub fn session(&self) -> Session {
         let active = self.active.and_then(|active| self.position(active));
         Session {
-            tabs: self
-                .list
-                .iter()
-                .map(|tab| SavedTab {
-                    instance: tab.instance,
-                    title: tab.title.clone(),
-                    url: tab.url.clone(),
-                })
-                .collect(),
+            tabs: self.list.iter().map(Tab::saved).collect(),
             active: active.unwrap_or_default(),
         }
     }
 
     /// Adds the tabs of an earlier run, all asleep. Skips the ones whose instance
     /// is gone or whose address is not part of it, since the file can be edited.
+    /// A tab that is already open, from a link that started the app, stays active.
     pub fn restore(&mut self, session: Session, instances: &[Instance]) {
+        let busy = self.active.is_some();
         for (position, saved) in session.tabs.into_iter().enumerate() {
             let known = instances
                 .iter()
@@ -129,7 +146,7 @@ impl Tabs {
             }
             let mut tab = self.create(saved.instance, saved.url);
             tab.title = saved.title;
-            if self.active.is_none() || position == session.active {
+            if self.active.is_none() || (position == session.active && !busy) {
                 self.active = Some(tab.id);
             }
             self.list.push(tab);
@@ -156,6 +173,8 @@ impl Tabs {
         }
         let tab = self.get_mut(id)?;
         tab.asleep = true;
+        // Nobody will keep the number up to date.
+        tab.title = plain_title(&tab.title).to_owned();
         Some(tab.clone())
     }
 
@@ -238,15 +257,47 @@ impl Tabs {
                 .or_else(|| self.list.last())
                 .map(|tab| tab.id);
         }
-        self.closed.push((tab.instance, tab.url.clone()));
+        self.closed.push(tab.saved());
         if self.closed.len() > REMEMBERED_CLOSED_TABS {
             self.closed.remove(0);
         }
         Some(tab)
     }
 
-    pub fn pop_closed(&mut self) -> Option<(InstanceId, Url)> {
-        self.closed.pop()
+    /// The last one closed comes first.
+    pub fn closed(&self) -> impl Iterator<Item = &SavedTab> {
+        self.closed.iter().rev()
+    }
+
+    /// Takes a tab out of the closed ones by its place in [`Tabs::closed`].
+    pub fn take_closed(&mut self, place: usize) -> Option<SavedTab> {
+        let at = self.closed.len().checked_sub(place + 1)?;
+        Some(self.closed.remove(at))
+    }
+
+    pub fn forget_closed(&mut self, instance: InstanceId) {
+        self.closed.retain(|tab| tab.instance != instance);
+    }
+
+    /// All tabs, the last one used first.
+    pub fn recent(&self) -> Vec<TabId> {
+        let mut tabs: Vec<&Tab> = self.list.iter().collect();
+        tabs.sort_by_key(|tab| (self.active != Some(tab.id), std::cmp::Reverse(tab.left)));
+        tabs.into_iter().map(|tab| tab.id).collect()
+    }
+
+    /// Unread messages. All pages of an instance show the same number, so each
+    /// instance counts once.
+    pub fn unread(&self) -> u32 {
+        let mut counts = BTreeMap::new();
+        for tab in self.list.iter().filter(|tab| !tab.asleep) {
+            let (count, _) = count(&tab.title).unwrap_or_default();
+            let most = counts.entry(tab.instance).or_insert(0);
+            *most = count.max(*most);
+        }
+        counts
+            .values()
+            .fold(0, |sum, count| sum.saturating_add(*count))
     }
 
     /// The tab `offset` places away from the active one, wrapping around.
@@ -327,8 +378,8 @@ mod tests {
         }
         let mut reopened = 0;
         let mut last = None;
-        while let Some((_, url)) = tabs.pop_closed() {
-            last.get_or_insert(url);
+        while let Some(tab) = tabs.take_closed(0) {
+            last.get_or_insert(tab.url);
             reopened += 1;
         }
         assert_eq!(reopened, REMEMBERED_CLOSED_TABS);
@@ -407,5 +458,48 @@ mod tests {
         without.restore(before.session(), &instances[1..]);
         assert_eq!(without.list().len(), 1);
         assert_eq!(without.active(), Some(without.list()[0].id));
+    }
+
+    #[test]
+    fn counts_unread_messages_once_per_instance() {
+        let (mut tabs, ids) = tabs(2);
+        let other = tabs.open(InstanceId::random(), Url::parse("https://a.test/").unwrap());
+        for (id, title) in [
+            (ids[0], "(3) Sales"),
+            (ids[1], "(3) Contacts"),
+            (other, "(2) Inbox"),
+        ] {
+            tabs.get_mut(id).unwrap().title = title.into();
+        }
+        assert_eq!(tabs.unread(), 5);
+        tabs.get_mut(other).unwrap().title = "(draft) Inbox".into();
+        assert_eq!(tabs.unread(), 3);
+        assert_eq!(tabs.sleep(ids[0]).unwrap().title, "Sales");
+        assert_eq!(tabs.session().tabs[1].title, "Contacts");
+    }
+
+    #[test]
+    fn lists_the_last_used_tabs_first() {
+        let (mut tabs, ids) = tabs(3);
+        tabs.activate(ids[0]);
+        assert_eq!(tabs.recent(), [ids[0], ids[2], ids[1]]);
+        tabs.close(ids[1]);
+        tabs.close(ids[2]);
+        let closed: Vec<_> = tabs.closed().map(|tab| tab.url.path()).collect();
+        assert_eq!(closed, ["/2", "/1"]);
+        assert_eq!(tabs.take_closed(1).unwrap().url.path(), "/1");
+        assert!(tabs.take_closed(1).is_none());
+    }
+
+    #[test]
+    fn a_link_stays_in_front_of_the_restored_tabs() {
+        let one = Instance::new("", Url::parse("https://one.test/").unwrap());
+        let mut before = Tabs::default();
+        before.open(one.id, Url::parse("https://one.test/a").unwrap());
+        let mut after = Tabs::default();
+        let link = after.open(one.id, Url::parse("https://one.test/link").unwrap());
+        after.restore(before.session(), &[one]);
+        assert_eq!(after.active(), Some(link));
+        assert_eq!(after.list().len(), 2);
     }
 }

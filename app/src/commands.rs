@@ -62,6 +62,11 @@ pub async fn ui_close_tab(app: AppHandle, tab: TabId) -> Reply {
 }
 
 #[tauri::command]
+pub async fn ui_reopen_tab(app: AppHandle, place: usize) -> Reply {
+    shell::reopen_tab(&app, place).map_err(text)
+}
+
+#[tauri::command]
 pub async fn ui_move_tab(app: AppHandle, tab: TabId, position: usize) {
     shell::move_tab(&app, tab, position);
 }

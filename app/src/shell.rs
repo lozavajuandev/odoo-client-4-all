@@ -1,15 +1,15 @@
 //! The window and its webviews: one for our interface and one per tab.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 use client_core::{
-    Area, Cover, Decision, Frame, Instance, InstanceId, Preferences, RateLimiter, Session, Tab,
-    TabId, Tabs, arrange, decide, is_openable_externally,
+    Area, Cover, Decision, Frame, Instance, InstanceId, Preferences, RateLimiter, SavedTab,
+    Session, Tab, TabId, Tabs, arrange, decide, is_openable_externally, linked_page,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -50,6 +50,7 @@ pub enum View {
     Page,
     Instances,
     Downloads,
+    Finder,
 }
 
 #[derive(Default)]
@@ -65,6 +66,9 @@ struct State {
     limits: HashMap<TabId, Limits>,
     /// Tabs that have not shown any page yet.
     blank: HashSet<TabId>,
+    /// Which tab each notification came from, the latest last.
+    notices: VecDeque<(i32, TabId, InstanceId)>,
+    badge: u32,
 }
 
 struct Limits {
@@ -83,6 +87,9 @@ pub struct Snapshot {
     pub instances: Vec<Instance>,
     pub tabs: Vec<Tab>,
     pub active: Option<TabId>,
+    /// All tabs, the last one used first.
+    pub recent: Vec<TabId>,
+    pub closed: Vec<SavedTab>,
     pub view: View,
     pub downloads: Downloads,
     pub preferences: Preferences,
@@ -102,6 +109,8 @@ impl Shell {
             instances: state.instances.clone(),
             tabs: state.tabs.list().to_vec(),
             active: state.tabs.active(),
+            recent: state.tabs.recent(),
+            closed: state.tabs.closed().cloned().collect(),
             view: match state.view {
                 View::Page if state.tabs.active().is_none() => View::Instances,
                 view => view,
@@ -127,6 +136,11 @@ impl Shell {
         if cfg!(not(feature = "selftest")) {
             let _ = store::save(&self.folder.join("session.json"), &self.session());
         }
+    }
+
+    #[cfg(feature = "selftest")]
+    pub fn badge(&self) -> u32 {
+        self.lock().badge
     }
 
     /// The file of a finished download.
@@ -368,6 +382,7 @@ pub async fn remove_instance(app: &AppHandle, id: InstanceId) -> tauri::Result<(
     {
         let mut state = shell.lock();
         state.instances.retain(|instance| instance.id != id);
+        state.tabs.forget_closed(id);
         shell.save_instances(&state)?;
     }
     changed(app);
@@ -733,13 +748,81 @@ pub fn close_tabs(app: &AppHandle, ids: &[TabId]) -> tauri::Result<()> {
     show_active(app)
 }
 
-#[cfg(target_os = "macos")] // Used by the menu, which only macOS has so far.
-pub fn reopen_tab(app: &AppHandle) -> tauri::Result<()> {
-    let closed = app.state::<Shell>().lock().tabs.pop_closed();
-    if let Some((instance, url)) = closed {
-        open_tab(app, instance, url)?;
+/// `place` counts from the last one closed.
+pub fn reopen_tab(app: &AppHandle, place: usize) -> tauri::Result<()> {
+    let closed = app.state::<Shell>().lock().tabs.take_closed(place);
+    if let Some(tab) = closed {
+        open_tab(app, tab.instance, tab.url)?;
     }
     Ok(())
+}
+
+/// Opens what an `ohdoo://` link names, if it is part of an instance. Otherwise
+/// it shows the instances and says nothing about the address: whoever made the
+/// link could use that to suggest a false one.
+pub fn follow_link(app: &AppHandle, link: &Url) -> tauri::Result<()> {
+    come_forward(app)?;
+    let Some(page) = linked_page(link) else {
+        return Ok(());
+    };
+    let shell = app.state::<Shell>();
+    let (open, owner) = {
+        let state = shell.lock();
+        let open = state.tabs.list().iter().find(|tab| tab.url == page);
+        // Two accounts on one server: the one in use goes first.
+        let active = state.tabs.active().and_then(|id| state.tabs.get(id));
+        let active = active.map(|tab| tab.instance);
+        let mut owners = state.instances.iter().filter(|one| one.owns(&page));
+        let first = owners.clone().next();
+        let owner = owners.find(|one| Some(one.id) == active).or(first);
+        (open.map(|tab| tab.id), owner.map(|one| one.id))
+    };
+    match (open, owner) {
+        (Some(tab), _) => activate_tab(app, tab),
+        (None, Some(owner)) => open_tab(app, owner, page).map(|_| ()),
+        (None, None) => show(app, View::Instances),
+    }
+}
+
+/// Remembers who sent a notification and returns a number for it.
+pub fn note(app: &AppHandle, tab: TabId, instance: InstanceId) -> i32 {
+    let shell = app.state::<Shell>();
+    let mut state = shell.lock();
+    let id = state
+        .notices
+        .back()
+        .map_or(1, |(last, ..)| last.wrapping_add(1));
+    state.notices.push_back((id, tab, instance));
+    if state.notices.len() > 100 {
+        state.notices.pop_front();
+    }
+    id
+}
+
+/// Goes to the tab a notification came from, or to another one of its instance
+/// if it was closed.
+pub fn answer_notification(app: &AppHandle, notification: i32) -> tauri::Result<()> {
+    come_forward(app)?;
+    let target = {
+        let shell = app.state::<Shell>();
+        let state = shell.lock();
+        let notices = state.notices.iter();
+        let notice = notices.rev().find(|(id, ..)| *id == notification);
+        notice.and_then(|(_, tab, instance)| {
+            let tabs = state.tabs.list();
+            let same = tabs.iter().find(|one| one.id == *tab);
+            let other = || tabs.iter().find(|one| one.instance == *instance);
+            same.or_else(other).map(|tab| tab.id)
+        })
+    };
+    target.map_or(Ok(()), |tab| activate_tab(app, tab))
+}
+
+pub fn come_forward(app: &AppHandle) -> tauri::Result<()> {
+    let window = window(app)?;
+    window.unminimize()?;
+    window.show()?;
+    window.set_focus()
 }
 
 pub fn show(app: &AppHandle, view: View) -> tauri::Result<()> {
@@ -873,5 +956,14 @@ fn place_now(app: &AppHandle) -> tauri::Result<()> {
 fn changed(app: &AppHandle) {
     let shell = app.state::<Shell>();
     shell.changed.notify_one();
+    let unread = {
+        let mut state = shell.lock();
+        let unread = state.tabs.unread();
+        (std::mem::replace(&mut state.badge, unread) != unread).then_some(unread)
+    };
+    // Windows has no number for the icon, and there this does nothing.
+    if let (Some(unread), Ok(window)) = (unread, window(app)) {
+        let _ = window.set_badge_count((unread > 0).then_some(unread.into()));
+    }
     let _ = app.emit_to(UI, "state", shell.snapshot());
 }

@@ -25,6 +25,7 @@
       "capabilities": ["ui"]
     }
   },
+  "plugins": { "deep-link": { "desktop": { "schemes": ["ohdoo"] } } },
   "bundle": {
     "active": true,
     "targets": ["app", "dmg", "nsis", "deb", "appimage"],

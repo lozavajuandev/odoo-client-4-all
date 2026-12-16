@@ -443,11 +443,16 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
         "Cmd+K and Cmd+S are for Odoo, Cmd+Shift+S is ours",
         command_keys(&a3),
     );
+    report.add("a click on a notification goes to its tab", {
+        notification_click(app, &a2, &b2)
+    });
+    a3.activate()?;
     report.add(
         "idle tabs sleep, except the needed ones",
         sleeping(app, &a2),
     );
     report.add("the next start brings the tabs back", restoring(app));
+    report.add("a link from outside opens its page", links(app, &home));
     Ok(())
 }
 
@@ -534,6 +539,47 @@ fn restoring(app: &AppHandle) -> Outcome {
     Page { app, tab, webview }.ready()
 }
 
+fn links(app: &AppHandle, home: &str) -> Outcome {
+    let shell = app.state::<Shell>();
+    let before = shell.snapshot().tabs.len();
+    let follow = |page: &str| {
+        let mut link = url::Url::parse("ohdoo://open").map_err(text)?;
+        link.query_pairs_mut().append_pair("url", page);
+        shell::follow_link(app, &link).map_err(text)
+    };
+    let linked = format!("{home}/linked");
+    follow(&linked)?;
+    same(shell.snapshot().tabs.len(), before + 1)?;
+    // The same page again goes to its tab, and a foreign one opens nothing.
+    follow(&linked)?;
+    follow("https://elsewhere.test/")?;
+    same(shell.snapshot().tabs.len(), before + 1)?;
+    same(shell.snapshot().view, View::Instances)
+}
+
+fn notification_click(app: &AppHandle, page: &Page, other: &Page) -> Outcome {
+    let shell = app.state::<Shell>();
+    let instance = shell
+        .snapshot()
+        .tabs
+        .iter()
+        .find(|tab| tab.id == page.tab)
+        .map(|tab| tab.instance);
+    let sent = shell::note(app, page.tab, instance.ok_or("no tab")?);
+    other.activate()?;
+    shell::answer_notification(app, sent).map_err(text)?;
+    same(shell.snapshot().active, Some(page.tab))?;
+    // The number of unread messages comes from the title.
+    page.js("document.title = '(4) Inbox'; 0")?;
+    wait("the number on the icon", || {
+        (shell.badge() == 4).then_some(())
+    })?;
+    page.js("document.title = 'Inbox'; 0")?;
+    wait("the number to go away", || {
+        (shell.badge() == 0).then_some(())
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn typing(page: &Page) -> Outcome {
     use crate::macos::Key;
@@ -586,6 +632,11 @@ fn command_keys(page: &Page) -> Outcome {
     wait("the tabs to change back", || {
         (hidden() == before).then_some(())
     })?;
+    page.press(&[Key::COMMAND_SHIFT_K])?;
+    wait("the finder", || {
+        (shell.snapshot().view == View::Finder).then_some(())
+    })?;
+    page.activate()?;
     same(page.js("window.__keys.join()")?, "k,s".into())
 }
 
