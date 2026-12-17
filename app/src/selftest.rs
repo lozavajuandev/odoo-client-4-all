@@ -355,6 +355,9 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
     report.add("tabs and page fit in the window in every arrangement", {
         arrangements(app, &a3)
     });
+    report.add("the tabs have room for the title of their page", {
+        readable_tabs(app, &a3)
+    });
 
     let who = "return (await fetch('/whoami')).text()";
     report.add("tabs of one instance share the session", {
@@ -815,6 +818,31 @@ fn press_keys(_linux: &str, _windows: &str) -> Outcome {
         .status()
         .map_err(|error| format!("{}: {error}", command.0))?;
     same(status.success(), true)
+}
+
+/// Short titles must not make the tabs narrow, and when there is no room for all
+/// of them the active one has to be in sight.
+fn readable_tabs(app: &AppHandle, page: &Page) -> Outcome {
+    const READABLE: f64 = 120.0;
+    let interface = Page {
+        app: app.clone(),
+        tab: page.tab,
+        webview: app.get_webview(shell::UI).ok_or("no interface")?,
+    };
+    let measure = || {
+        interface.js("{ const box = (one) => one.getBoundingClientRect();
+            const strip = box(document.querySelector('#tabs'));
+            const active = box(document.querySelector('.tab[data-active]'));
+            const widths = [...document.querySelectorAll('.tab')].map((tab) => box(tab).width);
+            ({ narrowest: Math.min(...widths),
+               inSight: active.left >= strip.left - 1 && active.right <= strip.right + 1 }) }")
+    };
+    let mut seen = Value::Null;
+    wait("the tabs to be readable", || {
+        seen = measure().ok()?;
+        (seen["narrowest"].as_f64()? >= READABLE && seen["inSight"] == true).then_some(())
+    })
+    .map_err(|error| format!("{error}; {seen}"))
 }
 
 /// Compares where the webviews are with what `layout.rs` says, and saves a
