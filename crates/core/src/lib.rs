@@ -2,6 +2,7 @@
 //! instance, where a page may navigate, how tabs behave and how often a page
 //! may call the app. Everything here is tested without opening a window.
 
+pub mod debug;
 pub mod instance;
 pub mod layout;
 pub mod limit;
@@ -9,6 +10,7 @@ pub mod link;
 pub mod navigation;
 pub mod tabs;
 
+pub use debug::DeveloperMode;
 pub use instance::{AddressError, Instance, InstanceId, parse_address};
 pub use layout::{Area, Cover, Preferences, TabsSide, arrange};
 pub use limit::RateLimiter;

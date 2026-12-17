@@ -48,6 +48,17 @@ fn answer(mut stream: TcpStream) -> io::Result<()> {
             format!("Content-Type: text/html\r\nSet-Cookie: {query}; Path=/; HttpOnly"),
             HOME.to_owned(),
         ),
+        // Like Odoo: the address sets the mode and the session remembers it.
+        "/odoo" => {
+            let debug = query.split('&').find_map(|one| one.strip_prefix("debug="));
+            let remembered = cookie.split("; ").find_map(|one| one.strip_prefix("debug="));
+            let debug = debug.or(remembered).unwrap_or_default().to_owned();
+            let mode = if debug == "0" { "" } else { &debug };
+            (
+                format!("Content-Type: text/html\r\nSet-Cookie: debug={debug}; Path=/odoo"),
+                format!("<script>var odoo = {{ debug: '{mode}' }};</script>{HOME}"),
+            )
+        }
         "/whoami" => ("Content-Type: text/plain".into(), cookie),
         "/embedded" => ("Content-Type: text/html".into(), EMBEDDED.into()),
         "/report.pdf" | "/report.pdf?again" => (

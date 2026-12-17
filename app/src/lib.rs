@@ -86,6 +86,7 @@ pub fn run() {
             commands::ui_reopen_tab,
             commands::ui_show,
             commands::ui_show_download,
+            commands::ui_set_developer_mode,
             commands::ui_set_preferences,
             commands::ui_reveal_tabs,
             bridge::bridge_notify,

@@ -2,7 +2,7 @@
 //! `ui` webview only. They are async because creating a webview from the main
 //! thread deadlocks on Windows.
 
-use client_core::{Instance, InstanceId, Preferences, TabId, parse_address};
+use client_core::{DeveloperMode, Instance, InstanceId, Preferences, TabId, parse_address};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -84,6 +84,12 @@ pub async fn ui_show_download(app: AppHandle, download: u32) -> Reply {
     app.opener()
         .reveal_item_in_dir(file.ok_or("unknown download")?)
         .map_err(text)
+}
+
+/// Without a mode it turns the current one on or off.
+#[tauri::command]
+pub async fn ui_set_developer_mode(app: AppHandle, mode: Option<DeveloperMode>) -> Reply {
+    shell::set_developer_mode(&app, mode).map_err(text)
 }
 
 #[tauri::command]

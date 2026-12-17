@@ -6,7 +6,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{Instance, InstanceId};
+use crate::{DeveloperMode, Instance, InstanceId, debug::without_mode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -26,6 +26,8 @@ pub struct Tab {
     pub url: Url,
     /// Only the address and the title are left; the page loads when needed.
     pub asleep: bool,
+    /// Nothing until its page says so, or when that page is not of Odoo.
+    pub developer_mode: Option<DeveloperMode>,
     /// Counts the pages this tab has had, so that a new one never takes the
     /// name of one that is still closing.
     #[serde(skip)]
@@ -40,7 +42,7 @@ impl Tab {
         SavedTab {
             instance: self.instance,
             title: plain_title(&self.title).to_owned(),
-            url: self.url.clone(),
+            url: without_mode(&self.url),
         }
     }
 }
@@ -119,6 +121,7 @@ impl Tabs {
             title: String::new(),
             url,
             asleep: true,
+            developer_mode: None,
             page: 0,
             left: Instant::now(),
         }
@@ -175,6 +178,8 @@ impl Tabs {
         tab.asleep = true;
         // Nobody will keep the number up to date.
         tab.title = plain_title(&tab.title).to_owned();
+        tab.url = without_mode(&tab.url);
+        tab.developer_mode = None;
         Some(tab.clone())
     }
 
@@ -326,6 +331,24 @@ mod tests {
             })
             .collect();
         (tabs, ids)
+    }
+
+    #[test]
+    fn a_tab_that_loads_later_does_not_bring_back_the_developer_mode() {
+        let (mut tabs, ids) = tabs(2);
+        for id in &ids {
+            let tab = tabs.get_mut(*id).unwrap();
+            tab.url = Url::parse("https://erp.example.com/odoo?debug=1").unwrap();
+            tab.developer_mode = Some(DeveloperMode::On);
+        }
+        let plain = "https://erp.example.com/odoo";
+        assert!(tabs.session().tabs.iter().all(|t| t.url.as_str() == plain));
+        // The open page keeps its address.
+        assert_ne!(tabs.get(ids[0]).unwrap().url.as_str(), plain);
+        let asleep = tabs.sleep(ids[0]).unwrap();
+        assert_eq!((asleep.url.as_str(), asleep.developer_mode), (plain, None));
+        tabs.close(ids[1]);
+        assert_eq!(tabs.take_closed(0).unwrap().url.as_str(), plain);
     }
 
     fn order(tabs: &Tabs) -> Vec<TabId> {

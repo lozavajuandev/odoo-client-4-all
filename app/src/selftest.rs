@@ -378,6 +378,10 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
         .and_then(|value| same(value, Value::Null))
     });
 
+    report.add("the developer mode of Odoo turns on and off", {
+        developer_mode(app, first, &home, &a3)
+    });
+
     report.add("a page cannot call the commands of the interface", {
         a3.run(
             "const calls = [
@@ -514,6 +518,64 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
         web_links(app, &home, &external)
     });
     Ok(())
+}
+
+fn developer_mode(app: &AppHandle, instance: InstanceId, home: &str, other: &Page) -> Outcome {
+    let shell = app.state::<Shell>();
+    let page = Page::open(app, instance, &format!("{home}/odoo?view=list#record"))?;
+    let interface = Page {
+        app: app.clone(),
+        tab: page.tab,
+        webview: app.get_webview(shell::UI).ok_or("no interface")?,
+    };
+    let shows = |mode: &str, debug: &str, query: &str| {
+        let mut seen = (Value::Null, Value::Null);
+        wait("the mode to change", || {
+            seen = (
+                interface
+                    .js(
+                        "{ const { hidden, dataset } = document.querySelector('#developer');
+                              hidden ? 'hidden' : dataset.mode }",
+                    )
+                    .ok()?,
+                page.js("[odoo.debug, location.search, location.hash].join(' ')")
+                    .ok()?,
+            );
+            let expected = format!("{debug} {query} #record");
+            (seen.0 == mode && seen.1 == expected.as_str()).then_some(())
+        })
+        .map_err(|error| format!("{error} to {mode}: {seen:?}"))
+    };
+    let press = |event: &str| {
+        interface.js(&format!(
+            "document.querySelector('#developer').dispatchEvent(new MouseEvent('{event}')); 0"
+        ))
+    };
+    shows("off", "", "?view=list")?;
+    press("click")?;
+    shows("on", "1", "?view=list&debug=1")?;
+    press("click")?;
+    shows("off", "", "?view=list&debug=0")?;
+    for event in ["click", "click", "dblclick"] {
+        press(event)?;
+    }
+    shows("assets", "assets", "?view=list&debug=assets")?;
+    shell::set_developer_mode(app, None).map_err(text)?;
+    shows("off", "", "?view=list&debug=0")?;
+
+    // The button goes away on a page that is not of Odoo, and nothing happens there.
+    other.activate()?;
+    wait("the button to go away", || {
+        (interface.js("document.querySelector('#developer').hidden") == Ok(true.into()))
+            .then_some(())
+    })?;
+    shell::set_developer_mode(app, None).map_err(text)?;
+    thread::sleep(Duration::from_millis(300));
+    same(other.js("location.search")?, "".into())?;
+    let before = shell.snapshot().tabs.len();
+    shell::close_tab(app, page.tab).map_err(text)?;
+    same(shell.snapshot().tabs.len(), before - 1)?;
+    other.activate()
 }
 
 fn only_for_a_file(app: &AppHandle, page: &Page) -> Outcome {
