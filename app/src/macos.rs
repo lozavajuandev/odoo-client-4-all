@@ -1,26 +1,26 @@
-//! Three corrections to how Tauri behaves on macOS, plus the menu.
+//! Four corrections to how Tauri behaves on macOS, plus the menu.
 //!
-//! Two replace one Objective-C method and call the original; the third changes
-//! the keys of the menu. Remove each one
+//! Two replace one Objective-C method and call the original, one adds a method
+//! that is missing and the last changes the keys of the menu. Remove each one
 //! when upstream fixes the problem; `selftest` shows whether it is still needed.
 #![allow(unsafe_code)]
 
 use std::{cell::Cell, ffi::CStr, mem, sync::OnceLock};
 
-use block2::RcBlock;
+use block2::{Block, RcBlock};
 use client_core::{Frame, InstanceId};
 use objc2::{
-    MainThreadMarker,
+    MainThreadMarker, ffi,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, Imp, Sel},
+    runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSMenu, NSView, NSWindow, NSWindowButton,
-    NSWindowOrderingMode,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSEvent, NSEventModifierFlags, NSMenu,
+    NSView, NSWindow, NSWindowButton, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSDate, NSEdgeInsets, NSString, NSUUID};
-use objc2_web_kit::{WKNavigationAction, WKWebView, WKWebsiteDataStore};
+use objc2_foundation::{NSDate, NSEdgeInsets, NSLocale, NSString, NSUUID};
+use objc2_web_kit::{WKFrameInfo, WKNavigationAction, WKWebView, WKWebsiteDataStore};
 use tauri::{
     AppHandle, Runtime,
     menu::{AboutMetadata, Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
@@ -31,6 +31,15 @@ use tokio::sync::oneshot;
 type KeyDown = unsafe extern "C-unwind" fn(&NSView, Sel, &NSEvent);
 type DecidePolicy =
     unsafe extern "C-unwind" fn(&AnyObject, Sel, &WKWebView, &WKNavigationAction, *mut AnyObject);
+
+type ConfirmLeaving = unsafe extern "C-unwind" fn(
+    &AnyObject,
+    Sel,
+    &WKWebView,
+    &NSString,
+    &WKFrameInfo,
+    &Block<dyn Fn(Bool)>,
+);
 
 static KEY_DOWN: OnceLock<KeyDown> = OnceLock::new();
 static DECIDE_POLICY: OnceLock<DecidePolicy> = OnceLock::new();
@@ -78,7 +87,75 @@ pub fn install(webview: &PlatformWebview) {
                 let _ = DECIDE_POLICY.set(mem::transmute::<Imp, DecidePolicy>(old));
             }
         }
+        if let Some(delegate) = view.UIDelegate() {
+            let delegate: &AnyObject = (*delegate).as_ref();
+            answer_before_unload(delegate.class());
+        }
     }
+}
+
+/// WebKit only sends `beforeunload` to the pages of an app that can ask the
+/// person whether to leave, and wry cannot. Odoo saves the record being edited
+/// on that event, so without this a reload loses it. WebKit looks for the method
+/// when a webview gets its delegate: this has to run before any tab opens.
+unsafe fn answer_before_unload(class: &AnyClass) {
+    let method =
+        sel!(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:);
+    // Returns nothing and takes the object, the selector, three objects and a block.
+    let types = c"v@:@@@@?";
+    // SAFETY: the types are the ones of `confirm_leaving`, which WebKit declares
+    // in `WKUIDelegatePrivate.h`. If the class has the method, nothing changes.
+    unsafe {
+        let new = mem::transmute::<ConfirmLeaving, Imp>(confirm_leaving);
+        ffi::class_addMethod(
+            std::ptr::from_ref(class).cast_mut(),
+            method,
+            new,
+            types.as_ptr(),
+        );
+    }
+}
+
+/// Only when the page asks for it: Odoo does if it could not save.
+unsafe extern "C-unwind" fn confirm_leaving(
+    _this: &AnyObject,
+    _method: Sel,
+    _webview: &WKWebView,
+    _message: &NSString,
+    _frame: &WKFrameInfo,
+    reply: &Block<dyn Fn(Bool)>,
+) {
+    // Nobody is there to answer.
+    if cfg!(feature = "selftest") {
+        return reply.call((Bool::NO,));
+    }
+    let leaves = MainThreadMarker::new().is_none_or(|main| {
+        let spanish = NSLocale::preferredLanguages()
+            .firstObject()
+            .is_some_and(|language| language.to_string().starts_with("es"));
+        let [title, text, leave, stay] = if spanish {
+            [
+                "¿Salir de esta página?",
+                "Es posible que los cambios no se hayan guardado.",
+                "Salir",
+                "Quedarme",
+            ]
+        } else {
+            [
+                "Leave this page?",
+                "Your changes may not be saved.",
+                "Leave",
+                "Stay",
+            ]
+        };
+        let alert = NSAlert::new(main);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(text));
+        alert.addButtonWithTitle(&NSString::from_str(stay));
+        alert.addButtonWithTitle(&NSString::from_str(leave));
+        alert.runModal() != NSAlertFirstButtonReturn
+    });
+    reply.call((Bool::new(leaves),));
 }
 
 /// The menu library writes every key in lowercase, and macOS then ignores Shift:
