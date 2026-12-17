@@ -421,6 +421,7 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
         }
     });
 
+    report.add("a page can save its work before it goes away", leaving(&a2));
     report.add("window.open makes a tab and returns a window", {
         let before = app.state::<Shell>().snapshot().tabs.len();
         a3.js("{ const w = window.open('/popup', '_blank'); Boolean(w && !w.closed) }")
@@ -535,6 +536,41 @@ fn only_for_a_file(app: &AppHandle, page: &Page) -> Outcome {
     wait("the tab to close", || {
         (shell.snapshot().tabs.len() == before).then_some(())
     })
+}
+
+/// Odoo saves the record being edited on `beforeunload`.
+fn leaving(page: &Page) -> Outcome {
+    let saves = |way: &str, leave: &dyn Fn() -> Outcome| {
+        page.js("localStorage.removeItem('saved'); window.__old = true;
+                 addEventListener('beforeunload', () => localStorage.setItem('saved', 'yes')); 0")?;
+        leave()?;
+        wait("the new page", || {
+            (page.js("!window.__old && document.readyState === 'complete'") == Ok(true.into()))
+                .then_some(())
+        })?;
+        page.js("localStorage.getItem('saved')")
+            .and_then(|saved| same(saved, "yes".into()))
+            .map_err(|error| format!("{way}: {error}"))
+    };
+    saves("our reload", &|| page.webview.reload().map_err(text))?;
+    saves("a link", &|| {
+        page.js("location.href = '/?left'; 0").map(|_| ())
+    })?;
+
+    // A page that could not save asks first, and here the answer is to stay.
+    #[cfg(target_os = "macos")]
+    {
+        page.js("window.__old = true; window.__unsaved = true;
+             addEventListener('beforeunload', (e) => { if (window.__unsaved) e.preventDefault(); });
+             document.getElementById('input').focus();
+             document.execCommand('insertText', false, 'x'); 0")?;
+        page.webview.reload().map_err(text)?;
+        thread::sleep(Duration::from_millis(700));
+        same(page.js("window.__old ?? false")?, true.into())
+            .map_err(|error| format!("it left without asking: {error}"))?;
+        page.js("window.__unsaved = false; 0")?;
+    }
+    Ok(())
 }
 
 fn awake(app: &AppHandle) -> Vec<TabId> {

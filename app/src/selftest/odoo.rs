@@ -5,7 +5,7 @@ use std::{thread, time::Duration};
 use client_core::InstanceId;
 use tauri::{AppHandle, Manager};
 
-use super::{Events, Outcome, Page, Report, downloaded, instance, same, wait};
+use super::{Events, Outcome, Page, Report, downloaded, instance, same, text, wait};
 use crate::shell::Shell;
 
 const SERVICES: &str = "const services = odoo.__WOWL_DEBUG__.root.env.services;";
@@ -93,6 +93,23 @@ pub fn run(app: &AppHandle, report: &mut Report, target: &str) -> Outcome {
              }});"
         ))
         .and_then(|_| newest_pdf())
+    });
+
+    report.add("reloading keeps what was being written", {
+        let name = format!("A medias {}", std::process::id());
+        let form = Page::open(app, admin_id, &format!("{home}/odoo/contacts/new"))?;
+        started(&form)?;
+        const FIELD: &str = "document.querySelector('.o_form_view .o_field_widget[name=name] :is(input, textarea)')";
+        wait("the form", || {
+            (form.js(&format!("Boolean({FIELD})")) == Ok(true.into())).then_some(())
+        })?;
+        form.js(&format!("{FIELD}.focus(); document.execCommand('insertText', false, '{name}'); 0"))?;
+        form.webview.reload().map_err(text)?;
+        wait("the contact on the server", || {
+            let found = admin.run(&format!("{SERVICES} return services.orm.searchCount('res.partner', [['name', '=', '{name}']])"));
+            found.ok()?.as_u64().filter(|count| *count == 1)
+        })
+        .map(|_| ())
     });
 
     report.add("an action that opens a window becomes a tab, without a popup warning", {
