@@ -8,8 +8,8 @@ use std::{
 };
 
 use client_core::{
-    Area, Cover, Decision, Frame, Instance, InstanceId, Preferences, RateLimiter, SavedTab,
-    Session, Tab, TabId, Tabs, arrange, decide, has_credentials, is_openable_externally,
+    Area, Cover, Decision, DeveloperMode, Frame, Instance, InstanceId, Preferences, RateLimiter,
+    SavedTab, Session, Tab, TabId, Tabs, arrange, decide, has_credentials, is_openable_externally,
     is_web_link, linked_page,
 };
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,9 @@ const BRIDGE: &str = include_str!("../../bridge/bridge.js");
 const SHORTCUTS: &str = include_str!("../../bridge/shortcuts.js");
 /// Asks a page whether closing it would lose something.
 const BUSY: &str = include_str!("../../bridge/busy.js");
+/// What `web.layout` of Odoo leaves in every page it makes.
+const DEVELOPER_MODE: &str = "typeof window.odoo?.debug === 'string' ? odoo.debug : null";
+
 const SLEEP_AFTER: Duration = Duration::from_secs(15 * 60);
 
 pub struct Shell {
@@ -612,6 +615,8 @@ fn tab_webview(
         if payload.event() == PageLoadEvent::Started {
             webview.state::<Shell>().lock().blank.remove(&id);
             arrived(&webview, &owner, id, payload.url());
+        } else {
+            read_developer_mode(&webview, id);
         }
     });
 
@@ -634,6 +639,8 @@ fn tab_webview(
         .on_document_title_changed(move |webview, title| {
             let url = webview.url().ok();
             update_tab(webview.app_handle(), id, Some(title), url);
+            // Long before the page finishes: with the assets it can take a minute.
+            read_developer_mode(&webview, id);
         })
         .on_download(move |webview, event| {
             download(webview.app_handle(), id, event);
@@ -724,6 +731,41 @@ fn update_tab(app: &AppHandle, id: TabId, title: Option<String>, url: Option<Url
     }
     drop(state);
     changed(app);
+}
+
+/// The page decides what it answers, so this only lights a button.
+fn read_developer_mode(webview: &Webview, id: TabId) {
+    let app = webview.app_handle().clone();
+    let _ = webview.eval_with_callback(DEVELOPER_MODE, move |answer| {
+        let debug: Option<String> = serde_json::from_str(&answer).unwrap_or_default();
+        let mode = debug.map(|debug| DeveloperMode::of_page(&debug));
+        if let Some(tab) = app.state::<Shell>().lock().tabs.get_mut(id) {
+            tab.developer_mode = mode;
+        }
+        changed(&app);
+    });
+}
+
+/// Loads the active page again in another mode. `None` turns it on or off.
+pub fn set_developer_mode(app: &AppHandle, mode: Option<DeveloperMode>) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    let current = {
+        let state = shell.lock();
+        let tab = state.tabs.active().and_then(|id| state.tabs.get(id));
+        tab.and_then(|tab| tab.developer_mode)
+    };
+    let (Some(current), Some(webview)) = (current, active_webview(app)) else {
+        return Ok(());
+    };
+    let page = webview.url()?;
+    let address = mode.unwrap_or(current.toggled()).address(&page);
+    if address == page {
+        // Another tab changed the mode; with a `#` the engine would stay put.
+        return webview.reload();
+    }
+    // From the page itself, as Odoo does, so that it saves what is being edited.
+    let address = serde_json::Value::from(address.as_str());
+    webview.eval(format!("location.assign({address})"))
 }
 
 pub fn open_externally(app: &AppHandle, url: &Url) {

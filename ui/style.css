@@ -25,6 +25,9 @@ header button:hover { background: var(--line); color: var(--text); }
 #buttons { order: 3; display: flex; gap: 2px; margin-left: auto; padding-left: 32px; }
 #buttons button { width: 28px; padding: 6px; }
 svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+#developer[data-mode="on"], #developer[data-mode="assets"] { background: var(--accent); color: var(--on-accent); }
+#developer .assets { fill: currentColor; stroke: none; }
+#developer:not([data-mode="assets"]) .assets { display: none; }
 #new { padding: 0 9px; font-size: 13px; }
 #new > :first-child { font-size: 17px; line-height: 1; }
 

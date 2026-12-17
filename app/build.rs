@@ -12,6 +12,7 @@ fn main() {
         "ui_reopen_tab",
         "ui_show",
         "ui_show_download",
+        "ui_set_developer_mode",
         "ui_set_preferences",
         "ui_reveal_tabs",
         "bridge_notify",

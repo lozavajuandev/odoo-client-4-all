@@ -14,6 +14,7 @@
         "Ctrl+Shift+Tab": "previous-tab",
         "Ctrl+Shift+T": "reopen-tab",
         "Ctrl+Shift+K": "find",
+        "Ctrl+Shift+D": "developer-mode",
         "Ctrl+Shift+S": "hide-tabs",
         "Ctrl+Shift+E": "move-tabs",
         "Ctrl+Shift+PageUp": "tab-back",

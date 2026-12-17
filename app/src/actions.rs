@@ -21,6 +21,7 @@ pub enum Action {
     TabForward,
     Find,
     Reload,
+    DeveloperMode,
     HideTabs,
     MoveTabs,
     Downloads,
@@ -69,6 +70,7 @@ fn run(app: &AppHandle, action: Action) -> tauri::Result<()> {
             Ok(())
         }
         Action::Reload => shell::active_webview(app).map_or(Ok(()), |webview| webview.reload()),
+        Action::DeveloperMode => shell::set_developer_mode(app, None),
         Action::HideTabs => {
             let tabs_hidden = !preferences.tabs_hidden;
             let preferences = client_core::Preferences {
@@ -115,6 +117,6 @@ mod tests {
             assert!(action.is_ok(), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 13 + 12);
+        assert_eq!(seen, 14 + 13);
     }
 }

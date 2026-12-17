@@ -27,6 +27,9 @@ nobody has used them day to day.
 - Lists the files you save and shows them in their folder.
 - Turns Odoo's chat notifications into system notifications. A click on one goes
   to its tab, and the icon shows how many messages are unread.
+- Turns the developer mode of Odoo on and off with the bug button or
+  `Cmd+Shift+D`. A double click on the button loads the assets too. Like in Odoo,
+  it is for the whole account: its other tabs change when they load again.
 - Finds a tab, an account or a closed tab as you type (`Cmd+Shift+K`).
 - Opens links such as `ohdoo://open?url=https://company.odoo.com/odoo/sales`,
   when the address belongs to one of your accounts.
@@ -70,7 +73,8 @@ cargo run
 ```
 
 Shortcuts on macOS (on Windows and Linux, `Ctrl` takes the place of `Cmd`): `Cmd+T` new tab, `Cmd+W` close, `Cmd+Shift+T` reopen,
-`Ctrl+Tab` next, `Cmd+R` reload, `Cmd+Shift+K` find, `Cmd+Shift+S` hide or show the tabs,
+`Ctrl+Tab` next, `Cmd+R` reload, `Cmd+Shift+D` developer mode,
+`Cmd+Shift+K` find, `Cmd+Shift+S` hide or show the tabs,
 `Cmd+Shift+E` move them to the left or to the top, `Ctrl+Shift+PageUp` and
 `Ctrl+Shift+PageDown` move the tab, `Cmd+Alt+L`
 downloads (`Ctrl+J` on Windows and Linux).

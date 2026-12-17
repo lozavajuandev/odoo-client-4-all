@@ -10,6 +10,11 @@ const TEXT = {
         has_credentials: "Remove the user and password from the address.",
         downloads: "Downloads", noDownloads: "Files you save from Odoo appear here until you close the app.",
         running: "Saving…", done: "Show in folder", failed: "Not saved", asleep: "Asleep: loads when you open it",
+        developer: {
+            off: "Developer mode of Odoo: off\nClick to turn it on, double-click to load the assets too",
+            on: "Developer mode of Odoo: on\nClick to turn it off, double-click to load the assets too",
+            assets: "Developer mode of Odoo: on, with assets\nClick to turn it off",
+        },
         find: "Find a tab or instance", nothing: "Nothing matches.", closed: "Closed", open: "New tab",
     },
     es: {
@@ -21,6 +26,11 @@ const TEXT = {
         has_credentials: "Quita el usuario y la contraseña de la dirección.",
         downloads: "Descargas", noDownloads: "Los archivos que guardes desde Odoo aparecen aquí hasta que cierres la app.",
         running: "Guardando…", done: "Ver en la carpeta", failed: "No se guardó", asleep: "Dormida: carga cuando la abras",
+        developer: {
+            off: "Modo desarrollador de Odoo: apagado\nClic para activarlo, doble clic para cargar también los assets",
+            on: "Modo desarrollador de Odoo: activo\nClic para apagarlo, doble clic para cargar también los assets",
+            assets: "Modo desarrollador de Odoo: activo, con assets\nClic para apagarlo",
+        },
         find: "Buscar una pestaña o instancia", nothing: "Nada coincide.", closed: "Cerrada", open: "Nueva pestaña",
     },
 };
@@ -200,6 +210,7 @@ function draw(state) {
     describe($("#side"), preferences.tabs_side === "top" ? text.left : text.top);
     describe($("#hide"), preferences.tabs_hidden ? text.show : text.hide);
     $("#tabs").replaceChildren(...state.tabs.map((tab) => tabElement(tab, state)));
+    drawDeveloperMode(state);
     // Only when it changes: a new title must not undo where the person scrolled.
     const active = `${state.active} ${state.view} ${preferences.tabs_side}`;
     if (active !== drawnActive) {
@@ -225,6 +236,18 @@ function draw(state) {
         drawnInstances = instances;
         $("#instances").replaceChildren(...state.instances.map(instanceElement));
     }
+}
+
+/** Only where the page in sight is of Odoo. */
+function drawDeveloperMode(state) {
+    const tab = state.view === "page" && state.tabs.find(({ id }) => id === state.active);
+    const mode = tab?.developer_mode;
+    const button = $("#developer");
+    button.hidden = !mode;
+    if (!mode) return;
+    button.dataset.mode = mode;
+    button.ariaPressed = String(mode !== "off");
+    describe(button, text.developer[mode]);
 }
 
 addEventListener("pointerdown", () => (pressed = true), true);
@@ -290,6 +313,17 @@ describe($("#saved"), text.downloads);
 describe($("#find"), text.find);
 $("#finder input").placeholder = $("#finder input").ariaLabel = text.find;
 $("#find").addEventListener("click", () => toggle("finder"));
+// The first click waits, in case it is half of a double click: each one loads
+// the page again.
+let clicked;
+$("#developer").addEventListener("click", () => {
+    clearTimeout(clicked);
+    clicked = setTimeout(() => invoke("ui_set_developer_mode", {}), 300);
+});
+$("#developer").addEventListener("dblclick", () => {
+    clearTimeout(clicked);
+    invoke("ui_set_developer_mode", { mode: "assets" });
+});
 $("#finder input").addEventListener("input", async () => search(await invoke("ui_state")));
 $("#finder input").addEventListener("keydown", (event) => {
     if (event.isComposing) return;

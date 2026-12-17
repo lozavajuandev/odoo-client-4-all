@@ -2,11 +2,11 @@
 
 use std::{thread, time::Duration};
 
-use client_core::InstanceId;
+use client_core::{DeveloperMode, InstanceId};
 use tauri::{AppHandle, Manager};
 
 use super::{Events, Outcome, Page, Report, downloaded, instance, same, text, wait};
-use crate::shell::Shell;
+use crate::shell::{self, Shell};
 
 const SERVICES: &str = "const services = odoo.__WOWL_DEBUG__.root.env.services;";
 
@@ -82,6 +82,10 @@ pub fn run(app: &AppHandle, report: &mut Report, target: &str) -> Outcome {
         .map(|_| ())
     });
 
+    report.add("the developer mode keeps what was being written", {
+        developer_mode(app, admin_id, home, &admin)
+    });
+
     report.add("an order is downloaded as PDF", {
         admin.activate()?;
         admin.run(&format!(
@@ -147,6 +151,57 @@ pub fn run(app: &AppHandle, report: &mut Report, target: &str) -> Outcome {
         })
     });
     Ok(())
+}
+
+/// Changes the mode with a half-written contact on the screen.
+fn developer_mode(app: &AppHandle, id: InstanceId, home: &str, other: &Page) -> Outcome {
+    let form = Page::open(app, id, &format!("{home}/odoo/contacts/new"))?;
+    started(&form)?;
+    let shell = app.state::<Shell>();
+    let becomes = |page: &Page, expected| {
+        let mode = || {
+            let tabs = shell.snapshot().tabs;
+            let tab = tabs.iter().find(|tab| tab.id == page.tab);
+            tab.and_then(|tab| tab.developer_mode)
+        };
+        wait("the mode to change", || {
+            (mode() == Some(expected)).then_some(())
+        })
+        .map_err(|error| format!("{error} to {expected:?}: {:?}", mode()))?;
+        started(page)
+    };
+    becomes(&form, DeveloperMode::Off)?;
+    let name = format!("A medias {}", std::process::id());
+    wait("the form", || {
+        let field = "Boolean(document.querySelector('.o_form_view .o_field_widget[name=name] :is(input, textarea)'))";
+        (form.js(field) == Ok(true.into())).then_some(())
+    })?;
+    form.js(&format!(
+        "document.querySelector('.o_form_view .o_field_widget[name=name] :is(input, textarea)').focus();
+         document.execCommand('insertText', false, '{name}'); 0"
+    ))?;
+    shell::set_developer_mode(app, None).map_err(text)?;
+    becomes(&form, DeveloperMode::On)?;
+    wait("the menu of the developer mode", || {
+        (form.js("Boolean(document.querySelector('.o_debug_manager'))") == Ok(true.into()))
+            .then_some(())
+    })?;
+    wait("the contact on the server", || {
+        let found = other.run(&format!(
+            "{SERVICES} return services.orm.searchCount('res.partner', [['name', '=', '{name}']])"
+        ));
+        found.ok()?.as_u64().filter(|count| *count == 1)
+    })?;
+    // Odoo 18 and 19 ask before leaving a new form, even an empty one, so the rest
+    // is on a list. Its address says nothing: the server remembers the mode.
+    let list = Page::open(app, id, &format!("{home}/odoo/contacts"))?;
+    becomes(&list, DeveloperMode::On)?;
+    shell::set_developer_mode(app, Some(DeveloperMode::Assets)).map_err(text)?;
+    becomes(&list, DeveloperMode::Assets)?;
+    shell::set_developer_mode(app, None).map_err(text)?;
+    becomes(&list, DeveloperMode::Off)?;
+    shell::close_tab(app, list.tab).map_err(text)?;
+    shell::close_tab(app, form.tab).map_err(text)
 }
 
 fn newest_pdf() -> Outcome {

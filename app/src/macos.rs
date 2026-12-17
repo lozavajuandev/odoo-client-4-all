@@ -359,6 +359,11 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .build()?;
     let view = SubmenuBuilder::new(app, "View")
         .item(&item("reload", "Reload Page", "Cmd+R")?)
+        .item(&item(
+            "developer-mode",
+            "Developer Mode of Odoo",
+            "Cmd+Shift+D",
+        )?)
         .separator()
         .item(&item("hide-tabs", "Hide or Show Tabs", "Cmd+Shift+S")?)
         .item(&item(
