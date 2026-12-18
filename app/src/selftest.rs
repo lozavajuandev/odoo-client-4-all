@@ -512,10 +512,17 @@ fn local_pages(app: &AppHandle, report: &mut Report) -> Outcome {
     report.add("closing the window keeps the app and its pages", {
         closing_the_window(app, &a3)
     });
+    report.add("the menu of a tab copies the address it shows", {
+        copying(app, &a3, &home)
+    });
     report.add("the next start brings the tabs back", restoring(app));
     report.add("a link from outside opens its page", links(app, &home));
     report.add("a web link opens here only if it is of an instance", {
         web_links(app, &home, &external)
+    });
+    // It closes the tabs of the checks above, so it goes last.
+    report.add("the menu of a tab spares pins and unsaved work", {
+        tab_options(app, first, &home)
     });
     Ok(())
 }
@@ -725,6 +732,31 @@ fn closing_the_window(app: &AppHandle, page: &Page) -> Outcome {
     same(shell.session(), before)
 }
 
+fn copying(app: &AppHandle, page: &Page, home: &str) -> Outcome {
+    use crate::tab_menu::{Entry, run, with_clipboard};
+    let read = || with_clipboard(app, arboard::Clipboard::get_text).ok();
+    let before = read();
+    // As Odoo does: the address changes and no page loads.
+    page.js("history.pushState(null, '', '/odoo/sales/7?debug=1#x'); 0")?;
+    let copied = |tab: TabId, expected: &str| {
+        tauri::async_runtime::block_on(run(app, Entry::CopyUrl, tab)).map_err(text)?;
+        wait("the address in the clipboard", || {
+            (read().as_deref() == Some(expected)).then_some(())
+        })
+        .map_err(|error| format!("{error} {expected}, got {:?}", read()))
+    };
+    let shown = copied(page.tab, &format!("{home}/odoo/sales/7?debug=1#x"));
+
+    // A tab without a page gives the address it would load.
+    let tabs = app.state::<Shell>().snapshot().tabs;
+    let asleep = tabs.iter().find(|tab| tab.asleep).ok_or("none asleep")?;
+    let kept = copied(asleep.id, asleep.url.as_str());
+    if let Some(before) = before {
+        let _ = with_clipboard(app, |clipboard| clipboard.set_text(before));
+    }
+    shown.and(kept)
+}
+
 fn links(app: &AppHandle, home: &str) -> Outcome {
     let shell = app.state::<Shell>();
     let before = shell.snapshot().tabs.len();
@@ -741,6 +773,69 @@ fn links(app: &AppHandle, home: &str) -> Outcome {
     follow("https://elsewhere.test/")?;
     same(shell.snapshot().tabs.len(), before + 1)?;
     same(shell.snapshot().view, View::Instances)
+}
+
+fn tab_options(app: &AppHandle, instance: InstanceId, home: &str) -> Outcome {
+    use crate::tab_menu::{Entry, run};
+    let shell = app.state::<Shell>();
+    let choose = |entry: Entry, tab: TabId| {
+        tauri::async_runtime::block_on(run(app, entry, tab)).map_err(text)
+    };
+    let order = || -> Vec<TabId> { shell.snapshot().tabs.iter().map(|tab| tab.id).collect() };
+
+    let pinned = Page::open(app, instance, &format!("{home}/pinned"))?;
+    choose(Entry::Pin, pinned.tab)?;
+    same(order().first(), Some(&pinned.tab))?;
+
+    let source = Page::open(app, instance, &format!("{home}/draft"))?;
+    choose(Entry::Duplicate, source.tab)?;
+    let now = shell.snapshot();
+    let at = |id: Option<TabId>| now.tabs.iter().position(|tab| Some(tab.id) == id);
+    same(at(now.active), at(Some(source.tab)).map(|at| at + 1))?;
+    same(
+        shell::address(app, now.active.ok_or("no copy")?),
+        Some(format!("{home}/draft").parse().map_err(text)?),
+    )?;
+
+    source.js(
+        "{ const field = document.createElement('textarea'); field.className = 'o-mail-Composer-input';
+           field.value = 'half a message'; document.body.append(field); 0 }",
+    )?;
+    let last = Page::open(app, instance, &format!("{home}/last"))?;
+    choose(Entry::CloseOthers, last.tab)?;
+    // The copy had nothing to lose.
+    let mut left = order();
+    left.sort_by_key(|id| {
+        [pinned.tab, source.tab, last.tab]
+            .iter()
+            .position(|one| one == id)
+    });
+    same(left, vec![pinned.tab, source.tab, last.tab])?;
+    same(shell.snapshot().active, Some(last.tab))?;
+
+    choose(Entry::Sleep, source.tab)?;
+    same(awake(app).contains(&source.tab), true)?;
+    same(
+        source.js("document.querySelector('.o-mail-Composer-input').value")?,
+        "half a message".into(),
+    )?;
+    source.js("document.querySelector('.o-mail-Composer-input').remove(); 0")?;
+    choose(Entry::Sleep, source.tab)?;
+    same(awake(app).contains(&source.tab), false)?;
+
+    // The active one leaves its place to the one that is awake.
+    choose(Entry::Sleep, last.tab)?;
+    same(shell.snapshot().active, Some(pinned.tab))?;
+    same(awake(app), vec![pinned.tab])?;
+    // Nobody else would receive the messages. Not even asking.
+    choose(Entry::SleepOthers, last.tab)?;
+    same(awake(app).contains(&pinned.tab), true)?;
+
+    choose(Entry::Close, pinned.tab)?;
+    choose(Entry::Reopen, last.tab)?;
+    let now = shell.snapshot();
+    let back = now.tabs.first().ok_or("no tabs")?;
+    same((back.pinned, back.url.path()), (true, "/pinned"))
 }
 
 /// What the system sends when the app is the default browser.

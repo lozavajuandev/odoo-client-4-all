@@ -16,6 +16,13 @@ const TEXT = {
             assets: "Developer mode of Odoo: on, with assets\nClick to turn it off",
         },
         find: "Find a tab or instance", nothing: "Nothing matches.", closed: "Closed", open: "New tab",
+        menu: {
+            reload: "Reload", duplicate: "Duplicate", copy_url: "Copy URL", browser: "Open in the browser",
+            pin: "Pin", unpin: "Unpin", sleep: "Put to sleep", sleep_unsaved: "Cannot sleep: it has unsaved work",
+            sleep_needed: "Cannot sleep: it receives your messages", sleep_others: "Put the other tabs to sleep",
+            close: "Close", close_others: "Close the other tabs", close_right: "Close the tabs to the right",
+            close_below: "Close the tabs below", reopen: "Reopen the last closed tab",
+        },
     },
     es: {
         instances: "Instancias", add: "Agregar una instancia", address: "Dirección", name: "Nombre (opcional)",
@@ -32,6 +39,13 @@ const TEXT = {
             assets: "Modo desarrollador de Odoo: activo, con assets\nClic para apagarlo",
         },
         find: "Buscar una pestaña o instancia", nothing: "Nada coincide.", closed: "Cerrada", open: "Nueva pestaña",
+        menu: {
+            reload: "Recargar", duplicate: "Duplicar", copy_url: "Copiar URL", browser: "Abrir en el navegador",
+            pin: "Fijar", unpin: "Dejar de fijar", sleep: "Dormir", sleep_unsaved: "No puede dormir: tiene trabajo sin guardar",
+            sleep_needed: "No puede dormir: recibe tus mensajes", sleep_others: "Dormir las demás pestañas",
+            close: "Cerrar", close_others: "Cerrar las demás pestañas", close_right: "Cerrar las pestañas de la derecha",
+            close_below: "Cerrar las pestañas de abajo", reopen: "Reabrir la última pestaña cerrada",
+        },
     },
 };
 const language = navigator.language.startsWith("es") ? "es" : "en";
@@ -65,6 +79,7 @@ function tabElement(tab, state) {
     const active = tab.id === state.active && state.view === "page";
     element.toggleAttribute("data-active", active);
     element.toggleAttribute("data-asleep", tab.asleep);
+    element.toggleAttribute("data-pinned", tab.pinned);
     element.addEventListener("pointerdown", (event) => startDrag(event, element, tab.id));
     const open = button("title", "", () => invoke("ui_activate_tab", { tab: tab.id }));
     const label = document.createElement("span");
@@ -74,7 +89,15 @@ function tabElement(tab, state) {
     open.ariaSelected = String(active);
     const close = button("close", "×", () => invoke("ui_close_tab", { tab: tab.id }));
     close.ariaLabel = `${text.close}: ${title}`;
-    element.addEventListener("auxclick", (event) => event.button === 1 && close.click());
+    // A pinned tab only closes from its menu or with the keyboard, not by a slip.
+    close.hidden = tab.pinned;
+    element.addEventListener("auxclick", (event) => event.button === 1 && !tab.pinned && close.click());
+    element.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        // The menu keeps the `pointerup`, and without it nothing would be drawn again.
+        release();
+        invoke("ui_show_tab_menu", { tab: tab.id, labels: text.menu });
+    });
     element.append(open, close);
     return element;
 }
@@ -265,7 +288,8 @@ function release() {
 // Dragging moves the neighbours around the tab that is held, which stays put in
 // the document so that it keeps receiving the pointer.
 function startDrag(down, element, tab) {
-    if (down.button !== 0 || down.target.closest(".close")) return;
+    // On macOS, Ctrl and a click open the menu.
+    if (down.button !== 0 || down.ctrlKey || down.target.closest(".close")) return;
     const along = preferences.tabs_side === "left" ? "clientY" : "clientX";
     const [start, size] = along === "clientY" ? ["top", "height"] : ["left", "width"];
     const middle = (other) => {
