@@ -15,8 +15,13 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
-# Public domain, brought by the plugin that receives links.
-exceptions = [{ allow = ["CC0-1.0"], crate = "tiny-keccak" }]
+exceptions = [
+    # Public domain, brought by the plugin that receives links.
+    { allow = ["CC0-1.0"], crate = "tiny-keccak" },
+    # The clipboard of Windows. Permissive, and it asks for no notice in programs.
+    { allow = ["BSL-1.0"], crate = "clipboard-win" },
+    { allow = ["BSL-1.0"], crate = "error-code" },
+]
 
 [bans]
 multiple-versions = "allow"

@@ -28,6 +28,8 @@ pub struct Tab {
     pub asleep: bool,
     /// Nothing until its page says so, or when that page is not of Odoo.
     pub developer_mode: Option<DeveloperMode>,
+    /// Pinned tabs go first, and only leave when the person closes them one by one.
+    pub pinned: bool,
     /// Counts the pages this tab has had, so that a new one never takes the
     /// name of one that is still closing.
     #[serde(skip)]
@@ -43,8 +45,19 @@ impl Tab {
             instance: self.instance,
             title: plain_title(&self.title).to_owned(),
             url: without_mode(&self.url),
+            pinned: self.pinned,
         }
     }
+}
+
+/// Whether the person can send a tab to sleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// Yes. If it is the active one, first this other tab takes its place.
+    Free(Option<TabId>),
+    Asleep,
+    /// It is the only page that receives the messages of its instance.
+    Needed,
 }
 
 /// Odoo puts the number of unread messages before the title: "(3) Sales".
@@ -69,6 +82,8 @@ pub struct SavedTab {
     pub instance: InstanceId,
     pub title: String,
     pub url: Url,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 const REMEMBERED_CLOSED_TABS: usize = 20;
@@ -104,7 +119,8 @@ impl Tabs {
         let at = self
             .active
             .and_then(|active| self.position(active))
-            .map_or(self.list.len(), |i| i + 1);
+            .map_or(self.list.len(), |i| i + 1)
+            .max(self.pinned());
         let mut tab = self.create(instance, url);
         tab.asleep = false;
         let id = tab.id;
@@ -122,6 +138,7 @@ impl Tabs {
             url,
             asleep: true,
             developer_mode: None,
+            pinned: false,
             page: 0,
             left: Instant::now(),
         }
@@ -149,10 +166,69 @@ impl Tabs {
             }
             let mut tab = self.create(saved.instance, saved.url);
             tab.title = saved.title;
+            tab.pinned = saved.pinned;
             if self.active.is_none() || (position == session.active && !busy) {
                 self.active = Some(tab.id);
             }
-            self.list.push(tab);
+            let at = if tab.pinned {
+                self.pinned()
+            } else {
+                self.list.len()
+            };
+            self.list.insert(at, tab);
+        }
+    }
+
+    /// How many pinned tabs there are, which is also where the rest begin.
+    fn pinned(&self) -> usize {
+        self.list.iter().filter(|tab| tab.pinned).count()
+    }
+
+    /// Puts a tab at the end of the pinned ones, or right after them.
+    pub fn pin(&mut self, id: TabId, pinned: bool) {
+        if let Some(from) = self.position(id) {
+            let mut tab = self.list.remove(from);
+            tab.pinned = pinned;
+            self.list.insert(self.pinned(), tab);
+        }
+    }
+
+    /// The tabs that go when the person closes all the others, or only the ones
+    /// `after` this one.
+    pub fn closable(&self, id: TabId, after: bool) -> Vec<TabId> {
+        let Some(at) = self.position(id) else {
+            return Vec::new();
+        };
+        let tabs = self.list.iter().enumerate();
+        tabs.filter(|(i, tab)| !tab.pinned && if after { *i > at } else { *i != at })
+            .map(|(_, tab)| tab.id)
+            .collect()
+    }
+
+    /// Unlike [`Tabs::sleep`], it also answers for the active tab.
+    pub fn rest(&self, id: TabId) -> Rest {
+        if self.get(id).is_none_or(|tab| tab.asleep) {
+            return Rest::Asleep;
+        }
+        if self.active != Some(id) {
+            return if self.can_sleep(id) {
+                Rest::Free(None)
+            } else {
+                Rest::Needed
+            };
+        }
+        // Better one that does not have to load.
+        let others = || self.recent().into_iter().filter(|other| *other != id);
+        let awake = |other: &TabId| self.get(*other).is_some_and(|tab| !tab.asleep);
+        let Some(next) = others().find(awake).or_else(|| others().next()) else {
+            return Rest::Needed;
+        };
+        let instance = |id: TabId| self.get(id).map(|tab| tab.instance);
+        let mut left = others().filter(|other| *other == next || awake(other));
+        if left.any(|other| instance(other) == instance(id)) {
+            Rest::Free(Some(next))
+        } else {
+            Rest::Needed
         }
     }
 
@@ -199,7 +275,7 @@ impl Tabs {
         let mut idle: Vec<&Tab> = self
             .list
             .iter()
-            .filter(|tab| self.can_sleep(tab.id))
+            .filter(|tab| !tab.pinned && self.can_sleep(tab.id))
             .filter(|tab| now.saturating_duration_since(tab.left) >= limit)
             .collect();
         idle.sort_by_key(|tab| tab.left);
@@ -224,11 +300,17 @@ impl Tabs {
         wanted
     }
 
-    /// Moves a tab to a position, counted without the tab itself.
+    /// Moves a tab to a position, counted without the tab itself. Pinned tabs
+    /// stay among the pinned ones, and the rest after them.
     pub fn move_to(&mut self, id: TabId, position: usize) {
         if let Some(from) = self.position(id) {
             let tab = self.list.remove(from);
-            self.list.insert(position.min(self.list.len()), tab);
+            let (first, last) = if tab.pinned {
+                (0, self.pinned())
+            } else {
+                (self.pinned(), self.list.len())
+            };
+            self.list.insert(position.clamp(first, last), tab);
         }
     }
 
@@ -512,6 +594,94 @@ mod tests {
         assert_eq!(closed, ["/2", "/1"]);
         assert_eq!(tabs.take_closed(1).unwrap().url.path(), "/1");
         assert!(tabs.take_closed(1).is_none());
+    }
+
+    #[test]
+    fn pinned_tabs_go_first_and_stay_there() {
+        let (mut tabs, ids) = tabs(4);
+        tabs.pin(ids[2], true);
+        tabs.pin(ids[0], true);
+        assert_eq!(order(&tabs), [ids[2], ids[0], ids[1], ids[3]]);
+        // Nobody crosses the border.
+        tabs.move_to(ids[2], 3);
+        assert_eq!(order(&tabs), [ids[0], ids[2], ids[1], ids[3]]);
+        tabs.move_to(ids[3], 0);
+        assert_eq!(order(&tabs), [ids[0], ids[2], ids[3], ids[1]]);
+        tabs.activate(ids[0]);
+        let new = tabs.open(InstanceId::random(), Url::parse("https://a.test/").unwrap());
+        assert_eq!(order(&tabs), [ids[0], ids[2], new, ids[3], ids[1]]);
+        tabs.pin(ids[0], false);
+        assert_eq!(order(&tabs), [ids[2], ids[0], new, ids[3], ids[1]]);
+    }
+
+    #[test]
+    fn pinned_tabs_do_not_leave_by_themselves() {
+        let (mut tabs, ids) = tabs(4);
+        tabs.pin(ids[0], true);
+        assert_eq!(tabs.idle(Instant::now() + LATER, LATER), [ids[1], ids[2]]);
+        assert_eq!(tabs.closable(ids[2], false), [ids[1], ids[3]]);
+        assert_eq!(tabs.closable(ids[1], true), [ids[2], ids[3]]);
+        assert_eq!(tabs.closable(ids[0], true), [ids[1], ids[2], ids[3]]);
+        assert_eq!(tabs.closable(ids[3], true), []);
+        // The person can still ask for it.
+        assert!(tabs.sleep(ids[0]).is_some());
+    }
+
+    #[test]
+    fn pinned_tabs_come_back_pinned() {
+        let one = Instance::new("", Url::parse("https://one.test/").unwrap());
+        let mut before = Tabs::default();
+        for page in ["a", "b", "c"] {
+            before.open(
+                one.id,
+                Url::parse("https://one.test/").unwrap().join(page).unwrap(),
+            );
+        }
+        before.pin(before.list()[1].id, true);
+        let saved = serde_json::to_string(&before.session()).unwrap();
+        // A link opened the app, and its tab goes after the pinned ones.
+        let mut after = Tabs::default();
+        after.open(one.id, Url::parse("https://one.test/link").unwrap());
+        let instances = [one];
+        after.restore(serde_json::from_str(&saved).unwrap(), &instances);
+        let paths: Vec<_> = after
+            .list()
+            .iter()
+            .map(|tab| (tab.url.path(), tab.pinned))
+            .collect();
+        assert_eq!(
+            paths,
+            [("/b", true), ("/link", false), ("/a", false), ("/c", false)]
+        );
+
+        // What earlier versions saved has no pins.
+        let old = saved
+            .replace(",\"pinned\":true", "")
+            .replace(",\"pinned\":false", "");
+        assert!(!old.contains("pinned"));
+        let mut after = Tabs::default();
+        after.restore(serde_json::from_str(&old).unwrap(), &instances);
+        assert!(after.list().iter().all(|tab| !tab.pinned));
+        assert_eq!(after.list().len(), 3);
+    }
+
+    #[test]
+    fn the_active_tab_leaves_its_place_to_rest() {
+        let (mut tabs, ids) = tabs(3);
+        assert_eq!(tabs.rest(ids[0]), Rest::Free(None));
+        tabs.sleep(ids[1]);
+        assert_eq!(tabs.rest(ids[1]), Rest::Asleep);
+        // An awake one goes before a more recent one that has to load.
+        assert_eq!(tabs.rest(ids[2]), Rest::Free(Some(ids[0])));
+        tabs.sleep(ids[0]);
+        assert!(matches!(tabs.rest(ids[2]), Rest::Free(Some(_))));
+
+        // Going to another instance would leave this one without messages.
+        let other = tabs.open(InstanceId::random(), Url::parse("https://a.test/").unwrap());
+        assert_eq!(tabs.rest(other), Rest::Needed);
+        assert_eq!(tabs.rest(ids[2]), Rest::Needed);
+        let (alone, ids) = self::tabs(1);
+        assert_eq!(alone.rest(ids[0]), Rest::Needed);
     }
 
     #[test]

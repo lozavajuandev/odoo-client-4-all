@@ -22,6 +22,8 @@ workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Only text: its images would bring a decoder for each format.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 client-core = { path = "../crates/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

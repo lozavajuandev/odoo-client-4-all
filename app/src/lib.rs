@@ -11,6 +11,7 @@ mod macos;
 mod selftest;
 mod shell;
 mod store;
+mod tab_menu;
 
 use client_core::is_web_link;
 use tauri::{AppHandle, Manager, RunEvent};
@@ -83,6 +84,7 @@ pub fn run() {
             commands::ui_activate_tab,
             commands::ui_close_tab,
             commands::ui_move_tab,
+            commands::ui_show_tab_menu,
             commands::ui_reopen_tab,
             commands::ui_show,
             commands::ui_show_download,
@@ -94,6 +96,8 @@ pub fn run() {
             bridge::bridge_print,
             actions::shortcut,
         ])
+        .manage(tab_menu::TabMenu::default())
+        .on_menu_event(|app, event| tab_menu::chosen(app, event.id().as_ref()))
         .setup(|app| {
             shell::start(app.handle())?;
             #[cfg(all(target_os = "macos", not(feature = "selftest")))]
@@ -114,6 +118,7 @@ pub fn run() {
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 app.state::<shell::Shell>().save_session();
+                tab_menu::leave(app);
             }
         });
 }

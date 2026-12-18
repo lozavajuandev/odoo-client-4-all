@@ -9,8 +9,8 @@ use std::{
 
 use client_core::{
     Area, Cover, Decision, DeveloperMode, Frame, Instance, InstanceId, Preferences, RateLimiter,
-    SavedTab, Session, Tab, TabId, Tabs, arrange, decide, has_credentials, is_openable_externally,
-    is_web_link, linked_page,
+    Rest, SavedTab, Session, Tab, TabId, Tabs, arrange, decide, has_credentials,
+    is_openable_externally, is_web_link, linked_page,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -36,6 +36,8 @@ const BRIDGE: &str = include_str!("../../bridge/bridge.js");
 const SHORTCUTS: &str = include_str!("../../bridge/shortcuts.js");
 /// Asks a page whether closing it would lose something.
 const BUSY: &str = include_str!("../../bridge/busy.js");
+/// How long a page has to say whether it would lose something.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// What `web.layout` of Odoo leaves in every page it makes.
 const DEVELOPER_MODE: &str = "typeof window.odoo?.debug === 'string' ? odoo.debug : null";
 
@@ -218,6 +220,14 @@ impl Shell {
         .allow(Instant::now())
     }
 
+    /// Whether a tab can sleep, and whether closing the others or the ones after
+    /// it would do something.
+    pub fn menu_state(&self, id: TabId) -> (Rest, bool, bool) {
+        let tabs = &self.lock().tabs;
+        let some = |after| !tabs.closable(id, after).is_empty();
+        (tabs.rest(id), some(false), some(true))
+    }
+
     pub fn active_tab(&self) -> Option<TabId> {
         self.lock().tabs.active()
     }
@@ -357,20 +367,94 @@ pub async fn rest(app: &AppHandle, limit: Duration) {
             tab.and_then(|tab| app.get_webview(&tab_label(tab)))
         };
         let Some(webview) = webview else { continue };
-        if is_busy(&webview).await {
-            continue;
-        }
-        // Odoo changes the address without loading a page.
-        update_tab(app, id, None, webview.url().ok());
-        if shell.lock().tabs.sleep(id).is_some() {
-            let _ = webview.close();
-            changed(app);
+        if !is_busy(&webview, PATIENCE).await {
+            put_to_sleep(app, id, &webview);
         }
     }
 }
 
+fn put_to_sleep(app: &AppHandle, id: TabId, webview: &Webview) {
+    // Odoo changes the address without loading a page.
+    update_tab(app, id, None, webview.url().ok());
+    if app.state::<Shell>().lock().tabs.sleep(id).is_some() {
+        let _ = webview.close();
+        changed(app);
+    }
+}
+
+/// The page of a tab, if it has one.
+fn page_of(app: &AppHandle, id: TabId) -> Option<Webview> {
+    let shell = app.state::<Shell>();
+    let state = shell.lock();
+    app.get_webview(&tab_label(state.tabs.get(id)?))
+}
+
+/// Whether the page of a tab would lose something. For the menu, which cannot
+/// wait long for a page that does not answer.
+pub async fn has_unsaved(app: &AppHandle, id: TabId) -> bool {
+    would_lose(app, id, Duration::from_millis(400)).await
+}
+
+async fn would_lose(app: &AppHandle, id: TabId, patience: Duration) -> bool {
+    if app.state::<Shell>().lock().downloads.is_running(id) {
+        return true;
+    }
+    match page_of(app, id) {
+        Some(webview) => is_busy(&webview, patience).await,
+        None => false,
+    }
+}
+
+/// When the person asks. The active tab first leaves its place to another one.
+pub async fn sleep(app: &AppHandle, id: TabId) -> tauri::Result<()> {
+    if would_lose(app, id, PATIENCE).await {
+        return Ok(());
+    }
+    let shell = app.state::<Shell>();
+    let rest = shell.lock().tabs.rest(id);
+    let Rest::Free(next) = rest else {
+        return Ok(());
+    };
+    if let Some(next) = next {
+        activate_tab(app, next)?;
+    }
+    if let Some(webview) = page_of(app, id) {
+        put_to_sleep(app, id, &webview);
+    }
+    Ok(())
+}
+
+/// Leaves one tab in front and the rest asleep, except the pinned ones, those
+/// that would lose something and those that receive messages.
+pub async fn sleep_others(app: &AppHandle, id: TabId) -> tauri::Result<()> {
+    activate_tab(app, id)?;
+    rest(app, Duration::ZERO).await;
+    Ok(())
+}
+
+/// Closes the other tabs, or the ones `after` this one. The pinned ones and those
+/// that would lose something stay.
+pub async fn close_around(app: &AppHandle, id: TabId, after: bool) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    let mut closable = shell.lock().tabs.closable(id, after);
+    let mut unsaved = Vec::new();
+    for tab in &closable {
+        if would_lose(app, *tab, PATIENCE).await {
+            unsaved.push(*tab);
+        }
+    }
+    closable.retain(|tab| !unsaved.contains(tab));
+    if shell
+        .active_tab()
+        .is_some_and(|tab| closable.contains(&tab))
+    {
+        activate_tab(app, id)?;
+    }
+    close_tabs(app, &closable)
+}
+
 /// A page that does not answer counts as busy.
-async fn is_busy(webview: &Webview) -> bool {
+async fn is_busy(webview: &Webview, patience: Duration) -> bool {
     let (sender, receiver) = oneshot::channel();
     let sender = Mutex::new(Some(sender));
     let asked = webview.eval_with_callback(BUSY, move |answer| {
@@ -379,7 +463,7 @@ async fn is_busy(webview: &Webview) -> bool {
             let _ = sender.send(answer);
         }
     });
-    let answer = tokio::time::timeout(Duration::from_secs(5), receiver).await;
+    let answer = tokio::time::timeout(patience, receiver).await;
     asked.is_err() || !matches!(answer, Ok(Ok(answer)) if answer == "false")
 }
 
@@ -813,6 +897,43 @@ pub fn activate_neighbour(app: &AppHandle, offset: isize) -> tauri::Result<()> {
     show_active(app)
 }
 
+/// The address a tab shows now. Odoo changes it without loading a page, so the
+/// one we keep can be behind. Not for the main thread.
+pub fn address(app: &AppHandle, id: TabId) -> Option<Url> {
+    let kept = app.state::<Shell>().lock().tabs.get(id)?.url.clone();
+    let shown = page_of(app, id).and_then(|webview| webview.url().ok());
+    Some(shown.filter(is_web_link).unwrap_or(kept))
+}
+
+pub fn reload(app: &AppHandle, id: TabId) -> tauri::Result<()> {
+    page_of(app, id).map_or(Ok(()), |webview| webview.reload())
+}
+
+/// Opens the same page in another tab, next to the first one.
+pub fn duplicate(app: &AppHandle, id: TabId) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    let instance = shell.lock().tabs.get(id).map(|tab| tab.instance);
+    let (Some(instance), Some(address)) = (instance, address(app, id)) else {
+        return Ok(());
+    };
+    if let Some(copy) = open_tab(app, instance, address)? {
+        let mut state = shell.lock();
+        // Without the copy, which is what `move_to` counts.
+        let mut tabs = state.tabs.list().iter().filter(|tab| tab.id != copy);
+        if let Some(at) = tabs.position(|tab| tab.id == id) {
+            state.tabs.move_to(copy, at + 1);
+        }
+        drop(state);
+        changed(app);
+    }
+    Ok(())
+}
+
+pub fn pin(app: &AppHandle, id: TabId, pinned: bool) {
+    app.state::<Shell>().lock().tabs.pin(id, pinned);
+    changed(app);
+}
+
 pub fn move_tab(app: &AppHandle, id: TabId, position: usize) {
     app.state::<Shell>().lock().tabs.move_to(id, position);
     changed(app);
@@ -851,8 +972,11 @@ pub fn close_tabs(app: &AppHandle, ids: &[TabId]) -> tauri::Result<()> {
 /// `place` counts from the last one closed.
 pub fn reopen_tab(app: &AppHandle, place: usize) -> tauri::Result<()> {
     let closed = app.state::<Shell>().lock().tabs.take_closed(place);
-    if let Some(tab) = closed {
-        open_tab(app, tab.instance, tab.url)?;
+    if let Some(tab) = closed
+        && let Some(id) = open_tab(app, tab.instance, tab.url)?
+        && tab.pinned
+    {
+        pin(app, id, true);
     }
     Ok(())
 }

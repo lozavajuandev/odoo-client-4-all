@@ -6,7 +6,10 @@ use client_core::{DeveloperMode, Instance, InstanceId, Preferences, TabId, parse
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::shell::{self, Shell, Snapshot, View};
+use crate::{
+    shell::{self, Shell, Snapshot, View},
+    tab_menu::{self, Labels},
+};
 
 type Reply<T = ()> = Result<T, String>;
 
@@ -69,6 +72,11 @@ pub async fn ui_reopen_tab(app: AppHandle, place: usize) -> Reply {
 #[tauri::command]
 pub async fn ui_move_tab(app: AppHandle, tab: TabId, position: usize) {
     shell::move_tab(&app, tab, position);
+}
+
+#[tauri::command]
+pub async fn ui_show_tab_menu(app: AppHandle, tab: TabId, labels: Labels) -> Reply {
+    tab_menu::show(&app, tab, labels).await.map_err(text)
 }
 
 #[tauri::command]

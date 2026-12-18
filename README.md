@@ -84,6 +84,11 @@ programs, such as a chat. Install it in Applications, start it once and choose i
 in System Settings > Desktop & Dock > Default web browser. Links to your
 instances open in a tab; the rest goes to the browser you had before.
 
+Right-click a tab to reload, duplicate, pin, put to sleep or close it, to copy its
+address or to open it in the browser. Pinned tabs go first and do not sleep by
+themselves. Closing or putting to sleep several tabs at once leaves the pinned
+ones alone, and also those with unsaved work.
+
 To send the page you see in your browser to the app, save this as a bookmark.
 Links need the installed app, not `cargo run`, on macOS:
 
